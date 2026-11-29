@@ -431,12 +431,10 @@ export async function deleteShop(shopId: string) {
     const snap = await tx.get(ref);
     if (!snap.exists) throw new DataError("not_found");
     const mobile = snap.data()?.ownerMobile as string | undefined;
+    const mref = mobile ? mobiles().doc(mobile) : null;
+    const m = mref ? await tx.get(mref) : null;
     tx.update(ref, { deleted: true, disabled: true, deletedAt: Date.now() });
-    if (mobile) {
-      const mref = mobiles().doc(mobile);
-      const m = await tx.get(mref);
-      if (m.exists && m.data()?.shopId === id) tx.delete(mref);
-    }
+    if (mref && m?.exists && m.data()?.shopId === id) tx.delete(mref);
   });
 }
 
@@ -489,12 +487,10 @@ export async function deleteCustomer(shopId: string, customerId: string) {
     const snap = await tx.get(cref);
     if (!snap.exists || snap.data()?.deleted) throw new DataError("not_found");
     const mobile = snap.data()?.mobile as string | undefined;
+    const mref = mobile ? shopRef(shopId).collection("customerMobiles").doc(mobile) : null;
+    const m = mref ? await tx.get(mref) : null;
     tx.update(cref, { deleted: true, deletedAt: Date.now() });
-    if (mobile) {
-      const mref = shopRef(shopId).collection("customerMobiles").doc(mobile);
-      const m = await tx.get(mref);
-      if (m.exists && m.data()?.customerId === customerId) tx.delete(mref);
-    }
+    if (mref && m?.exists && m.data()?.customerId === customerId) tx.delete(mref);
   });
 }
 

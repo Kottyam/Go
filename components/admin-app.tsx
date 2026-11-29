@@ -232,6 +232,15 @@ function ShopRow({ shop, onChange }: { shop: Shop; onChange: () => Promise<void>
                 </Button>
               </div>
               <Button
+                kind="soft"
+                onClick={async () => {
+                  await api(`admin/shops/${shop.shopId}/disable`, { method: "POST", body: JSON.stringify({ disabled: !shop.disabled }) });
+                  await onChange();
+                }}
+              >
+                {shop.disabled ? t("enable") : t("disable")}
+              </Button>
+              <Button
                 kind="danger"
                 onClick={async () => {
                   if (!confirm(t("confirmDeleteShop"))) return;
