@@ -419,16 +419,14 @@ function Items({ state, onChange }: { state: State; onChange: () => Promise<void
               </div>
             </Form>
           ) : (
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <div className="font-medium">{it.name}</div>
-                <div className="text-sm text-muted">{inr(it.price)}</div>
-              </div>
-              <div className="flex flex-col items-end gap-1">
+            <div>
+              <div className="font-medium">{it.name}</div>
+              <div className="text-sm text-muted">{inr(it.price)}</div>
+              <div className="actions">
                 <Button kind={it.on ? "soft" : "ghost"} onClick={() => api(`owner/items/${it.id}`, { method: "PATCH", body: JSON.stringify({ on: !it.on }) }).then(onChange)}>
                   {it.on ? t("available") : t("off")}
                 </Button>
-                <Button kind="ghost" onClick={() => setEditing(it)}>
+                <Button kind="soft" onClick={() => setEditing(it)}>
                   {t("edit")}
                 </Button>
                 <Button
@@ -507,18 +505,16 @@ function Customers({ state, onChange }: { state: State; onChange: () => Promise<
               </div>
             </Form>
           ) : (
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className="font-medium">{c.name}</div>
-                <div className="text-sm text-muted">
-                  {c.mobile}
-                  {c.place ? ` · ${c.place}` : ""}
-                </div>
-                <div className="text-sm">
-                  {t("due")}: {inr(state.dues[c.id] || 0)}
-                </div>
+            <div>
+              <div className="font-medium">{c.name}</div>
+              <div className="text-sm text-muted">
+                {c.mobile}
+                {c.place ? ` · ${c.place}` : ""}
               </div>
-              <div className="flex flex-col items-end gap-1">
+              <div className="text-sm">
+                {t("due")}: {inr(state.dues[c.id] || 0)}
+              </div>
+              <div className="actions">
                 <Button kind="soft" onClick={() => setPayFor(c)}>
                   {t("recordPayment")}
                 </Button>
@@ -531,7 +527,7 @@ function Customers({ state, onChange }: { state: State; onChange: () => Promise<
                 >
                   {t("resetCode")}
                 </Button>
-                <Button kind="ghost" onClick={() => setEditing(c)}>
+                <Button kind="soft" onClick={() => setEditing(c)}>
                   {t("edit")}
                 </Button>
                 <Button

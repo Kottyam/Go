@@ -294,80 +294,62 @@ function ShopRow({ shop, onChange }: { shop: Shop; onChange: () => Promise<void>
   const [email, setEmail] = useState(shop.ownerEmail);
   const [name, setName] = useState(shop.name);
   const [mobile, setMobile] = useState(shop.ownerMobile);
-  const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
+  const status =
+    shop.deleted
+      ? t("delete")
+      : shop.status === "blocked"
+        ? t("blocked")
+        : shop.status === "expired"
+          ? t("expired")
+          : shop.status === "trial"
+            ? t("trial")
+            : shop.disabled
+              ? t("disabled")
+              : t("planActive");
   return (
     <Card className="mb-3">
-      <div className="flex items-start justify-between gap-2">
-        <div>
-          <div className="font-semibold">
-            {shop.name} <span className="font-normal text-muted">{shop.shopId}</span>
-          </div>
-          <div className="text-sm text-muted">
-            {shop.ownerMobile}
-            {shop.upiId ? ` · ${shop.upiId}` : ""}
-            {shop.ownerEmail ? ` · ${shop.ownerEmail}` : ""}
-            {shop.deleted
-              ? ` · ${t("delete")}`
-              : shop.status === "blocked"
-                ? ` · ${t("blocked")}`
-                : shop.status === "expired"
-                  ? ` · ${t("expired")}`
-                  : shop.status === "trial"
-                    ? ` · ${t("trial")}`
-                    : shop.disabled
-                      ? ` · ${t("disabled")}`
-                      : ` · ${t("planActive")}`}
-            {shop.expiresAt ? ` · ${t("expiresOn")} ${new Date(shop.expiresAt).toLocaleDateString()}` : ""}
-          </div>
-        </div>
-        <Button kind="ghost" onClick={() => setOpen((o) => !o)}>
-          {open ? t("close") : "…"}
-        </Button>
+      <div className="font-semibold">
+        {shop.name} <span className="font-normal text-muted">{shop.shopId}</span>
       </div>
-      {open && !shop.deleted && (
-        <div className="mt-3 space-y-2">
-          {editing ? (
-            <Form
-              onSubmit={async () => {
-                await api(`admin/shops/${shop.shopId}/update`, { method: "POST", body: JSON.stringify({ name, ownerMobile: mobile, ownerEmail: email }) });
-                setEditing(false);
-                await onChange();
-              }}
-            >
-              <Field label={t("shopName")}>
-                <input value={name} onChange={(e) => setName(e.target.value)} />
-              </Field>
-              <Field label={t("ownerMobile")}>
-                <input inputMode="tel" value={mobile} onChange={(e) => setMobile(e.target.value)} />
-              </Field>
-              <Field label={t("ownerEmail")}>
-                <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
-              </Field>
-              <div className="flex gap-2">
-                <Button type="submit">{t("save")}</Button>
-                <Button kind="ghost" onClick={() => setEditing(false)}>
-                  {t("cancel")}
-                </Button>
-              </div>
-            </Form>
-          ) : (
-            <>
+      <div className="text-sm text-muted">
+        {shop.ownerMobile}
+        {shop.upiId ? ` · ${shop.upiId}` : ""}
+        {shop.ownerEmail ? ` · ${shop.ownerEmail}` : ""}
+        {` · ${status}`}
+        {shop.expiresAt ? ` · ${t("expiresOn")} ${new Date(shop.expiresAt).toLocaleDateString()}` : ""}
+      </div>
+      {!shop.deleted && (
+        editing ? (
+          <Form
+            onSubmit={async () => {
+              await api(`admin/shops/${shop.shopId}/update`, { method: "POST", body: JSON.stringify({ name, ownerMobile: mobile, ownerEmail: email }) });
+              setEditing(false);
+              await onChange();
+            }}
+          >
+            <Field label={t("shopName")}>
+              <input value={name} onChange={(e) => setName(e.target.value)} />
+            </Field>
+            <Field label={t("ownerMobile")}>
+              <input inputMode="tel" value={mobile} onChange={(e) => setMobile(e.target.value)} />
+            </Field>
+            <Field label={t("ownerEmail")}>
+              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+            </Field>
+            <div className="flex flex-wrap gap-2">
+              <Button type="submit">{t("save")}</Button>
+              <Button kind="ghost" onClick={() => setEditing(false)}>
+                {t("cancel")}
+              </Button>
+            </div>
+          </Form>
+        ) : (
+          <>
+            <div className="actions">
               <Button kind="soft" onClick={() => setEditing(true)}>
                 {t("editShop")}
               </Button>
-              <div className="flex gap-2">
-                <input className="flex-1" placeholder={t("newPin")} inputMode="numeric" value={pin} onChange={(e) => setPin(e.target.value)} />
-                <Button
-                  kind="soft"
-                  onClick={async () => {
-                    await api(`admin/shops/${shop.shopId}/reset-pin`, { method: "POST", body: JSON.stringify({ pin }) });
-                    setPin("");
-                  }}
-                >
-                  {t("resetPin")}
-                </Button>
-              </div>
               <Button
                 kind="soft"
                 onClick={async () => {
@@ -388,9 +370,21 @@ function ShopRow({ shop, onChange }: { shop: Shop; onChange: () => Promise<void>
               >
                 {t("deleteShop")}
               </Button>
-            </>
-          )}
-        </div>
+            </div>
+            <div className="mt-2 flex gap-2">
+              <input className="flex-1" placeholder={t("newPin")} inputMode="numeric" value={pin} onChange={(e) => setPin(e.target.value)} />
+              <Button
+                kind="soft"
+                onClick={async () => {
+                  await api(`admin/shops/${shop.shopId}/reset-pin`, { method: "POST", body: JSON.stringify({ pin }) });
+                  setPin("");
+                }}
+              >
+                {t("resetPin")}
+              </Button>
+            </div>
+          </>
+        )
       )}
     </Card>
   );
