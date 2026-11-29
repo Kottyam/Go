@@ -130,7 +130,6 @@ export async function POST(req: Request, ctx: { params: Promise<{ path?: string[
       const s = await requireRole("admin");
       if (!isSession(s)) return s;
       const shop = await createShop({
-        shopId: String(body.shopId || ""),
         name: String(body.name || ""),
         ownerMobile: String(body.ownerMobile || ""),
         ownerPin: String(body.ownerPin || ""),

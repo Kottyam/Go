@@ -24,7 +24,8 @@ export function AdminApp() {
   const [error, setError] = useState<string | null>(null);
   const [shops, setShops] = useState<Shop[]>([]);
   const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState({ shopId: "", name: "", ownerMobile: "", ownerPin: "", ownerEmail: "" });
+  const [form, setForm] = useState({ name: "", ownerMobile: "", ownerPin: "", ownerEmail: "" });
+  const [created, setCreated] = useState<Shop | null>(null);
   const [pw, setPw] = useState({ open: false, current: "", next: "" });
 
   async function refresh() {
@@ -58,8 +59,9 @@ export function AdminApp() {
     setBusy(true);
     setError(null);
     try {
-      await api("admin/shops", { method: "POST", body: JSON.stringify(form) });
-      setForm({ shopId: "", name: "", ownerMobile: "", ownerPin: "", ownerEmail: "" });
+      const r = await api<{ shop: Shop }>("admin/shops", { method: "POST", body: JSON.stringify(form) });
+      setCreated(r.shop);
+      setForm({ name: "", ownerMobile: "", ownerPin: "", ownerEmail: "" });
       await refresh();
     } catch (e) {
       setError((e as { code?: string }).code || "server");
@@ -131,12 +133,20 @@ export function AdminApp() {
         </Card>
       )}
       <ErrorText error={error} />
+      {created && (
+        <Card className="mb-4 border-accent">
+          <div className="mb-1 text-sm text-muted">{t("shopCreated")}</div>
+          <div className="mb-1 text-3xl font-semibold tracking-widest">{created.shopId}</div>
+          <div className="mb-3 text-sm">{created.name}</div>
+          <Button kind="ghost" onClick={() => setCreated(null)}>
+            {t("close")}
+          </Button>
+        </Card>
+      )}
       <Card className="mb-5">
         <h2 className="mb-3 font-semibold">{t("createShop")}</h2>
+        <p className="mb-3 text-sm text-muted">{t("shopIdAuto")}</p>
         <Form onSubmit={create}>
-          <Field label={t("shopId")}>
-            <input value={form.shopId} onChange={(e) => setForm({ ...form, shopId: e.target.value })} autoCapitalize="characters" />
-          </Field>
           <Field label={t("shopName")}>
             <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
           </Field>

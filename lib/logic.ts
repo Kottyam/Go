@@ -48,6 +48,17 @@ export function validShopId(id: string) {
   return /^[A-Z0-9]{3,16}$/.test(id);
 }
 
+export function goShopId(n: number) {
+  return "GO" + String(n);
+}
+
+export function goShopSeq(id: string) {
+  const m = /^GO(\d+)$/.exec(id);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
 export function validMobile(m: string) {
   return /^[6-9]\d{9}$/.test(m) || /^\d{10,15}$/.test(m);
 }

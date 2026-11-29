@@ -15,6 +15,8 @@ import {
   normEmail,
   validEmail,
   normPlace,
+  goShopId,
+  goShopSeq,
 } from "./logic";
 import { hashSecret } from "./auth";
 
@@ -118,32 +120,59 @@ export async function shopsForEmail(email: string): Promise<Shop[]> {
   return snap.docs.map((d) => asShop(d.id, d.data()));
 }
 
+function counters() {
+  return db().collection("v3_counters");
+}
+
+async function maxGoSeq() {
+  const snap = await shops().get();
+  let max = 0;
+  for (const d of snap.docs) {
+    const n = goShopSeq(d.id);
+    if (n != null && n > max) max = n;
+  }
+  return max;
+}
+
 export async function createShop(input: {
-  shopId: string;
   name: string;
   ownerMobile: string;
   ownerPin: string;
-  upiId: string;
+  upiId?: string;
   ownerEmail?: string;
 }): Promise<Shop> {
-  const shopId = normShopId(input.shopId);
   const name = input.name.trim();
   const ownerMobile = normMobile(input.ownerMobile);
-  const upiId = input.upiId.trim();
+  const upiId = (input.upiId || "").trim();
   const ownerEmail = normEmail(input.ownerEmail || "");
-  if (!validShopId(shopId) || !name) throw new DataError("invalid", "shop");
+  if (!name) throw new DataError("invalid", "shop");
   if (!validMobile(ownerMobile) || !validPin(input.ownerPin)) throw new DataError("invalid", "owner");
   if (upiId && !validUpi(upiId)) throw new DataError("invalid", "upi");
   if (!validEmail(ownerEmail)) throw new DataError("invalid", "email");
   const ownerPinHash = await hashSecret(input.ownerPin);
   const createdAt = Date.now();
+  const seed = await maxGoSeq();
+  let shopId = "";
   await db().runTransaction(async (tx) => {
-    const sref = shopRef(shopId);
+    const cref = counters().doc("shops");
+    const csnap = await tx.get(cref);
+    let n = csnap.exists ? Number(csnap.data()?.last) || 0 : 0;
+    if (seed > n) n = seed;
     const mref = mobiles().doc(ownerMobile);
-    if ((await tx.get(sref)).exists) throw new DataError("conflict", "shopId");
     if ((await tx.get(mref)).exists) throw new DataError("conflict", "mobile");
-    tx.set(sref, { name, ownerMobile, ownerPinHash, ownerEmail, upiId, disabled: false, deleted: false, createdAt });
+    for (let i = 0; i < 1000; i++) {
+      n += 1;
+      const id = goShopId(n);
+      if (!validShopId(id)) throw new DataError("invalid", "shop");
+      if (!(await tx.get(shopRef(id))).exists) {
+        shopId = id;
+        break;
+      }
+    }
+    if (!shopId) throw new DataError("conflict", "shopId");
+    tx.set(shopRef(shopId), { name, ownerMobile, ownerPinHash, ownerEmail, upiId, disabled: false, deleted: false, createdAt });
     tx.set(mref, { shopId });
+    tx.set(cref, { last: n, updatedAt: createdAt }, { merge: true });
   });
   return { shopId, name, ownerMobile, ownerPinHash, ownerEmail, upiId, disabled: false, deleted: false, createdAt };
 }

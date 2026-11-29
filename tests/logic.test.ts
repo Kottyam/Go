@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { balanceOf, inr, linesTotal, normEmail, normMobile, normShopId, validEmail, validPin, validShopId, upiUrl } from "../lib/logic.ts";
+import { balanceOf, goShopId, goShopSeq, inr, linesTotal, normEmail, normMobile, normShopId, validEmail, validPin, validShopId, upiUrl } from "../lib/logic.ts";
 
 describe("logic", () => {
   it("formats money and totals", () => {
@@ -21,6 +21,12 @@ describe("logic", () => {
   it("normalizes ids and builds UPI links", () => {
     assert.equal(normShopId(" ab-12 "), "AB12");
     assert.equal(validShopId("AB12"), true);
+    assert.equal(validShopId("GO1"), true);
+    assert.equal(goShopId(1), "GO1");
+    assert.equal(goShopId(12), "GO12");
+    assert.equal(goShopSeq("GO1"), 1);
+    assert.equal(goShopSeq("GO12"), 12);
+    assert.equal(goShopSeq("TESTBAKERY"), null);
     assert.equal(normMobile("+91 98765 43210"), "9876543210");
     assert.equal(normEmail("  Owner@Gmail.com "), "owner@gmail.com");
     assert.equal(validEmail("owner@gmail.com"), true);
