@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { useT } from "@/lib/i18n";
-import { inr } from "@/lib/logic";
+import { inr, validPin, waLink } from "@/lib/logic";
+import { FlashHost, useAct, useFlash } from "./flash";
 import { api, Button, Card, ErrorText, Field, Form, Shell } from "./ui";
 
 type Shop = {
@@ -35,8 +36,10 @@ type AdminSettings = { upiId: string; trialDays: number };
 
 type Session = { role: string } | null;
 
-export function AdminApp() {
-  const { t } = useT();
+function AdminInner() {
+  const { t, err } = useT();
+  const flash = useFlash();
+  const act = useAct();
   const [session, setSession] = useState<Session | "loading">("loading");
   const [id, setId] = useState("");
   const [password, setPassword] = useState("");
@@ -50,6 +53,7 @@ export function AdminApp() {
   const [plans, setPlans] = useState<Plan[]>([]);
   const [planPays, setPlanPays] = useState<PlanPayment[]>([]);
   const [planForm, setPlanForm] = useState({ name: "", price: "", days: "" });
+  const [showDeleted, setShowDeleted] = useState(false);
 
   async function refresh() {
     const me = await api<{ session: Session }>("me");
@@ -94,8 +98,11 @@ export function AdminApp() {
       setCreated(r.shop);
       setForm({ name: "", ownerMobile: "", ownerPin: "", ownerEmail: "" });
       await refresh();
+      flash.ok(`${t("shopCreated")}: ${r.shop.shopId}`);
     } catch (e) {
-      setError((e as { code?: string }).code || "server");
+      const code = (e as { code?: string }).code || "server";
+      setError(code);
+      flash.error(err(code));
     } finally {
       setBusy(false);
     }
@@ -148,8 +155,11 @@ export function AdminApp() {
               try {
                 await api("admin/password", { method: "POST", body: JSON.stringify({ current: pw.current, next: pw.next }) });
                 setPw({ open: false, current: "", next: "" });
+                flash.ok(t("passwordChanged"));
               } catch (e) {
-                setError((e as { code?: string }).code || "server");
+                const code = (e as { code?: string }).code || "server";
+                setError(code);
+                flash.error(err(code));
               }
             }}
           >
@@ -168,8 +178,10 @@ export function AdminApp() {
         <h2 className="mb-3 font-semibold">{t("settings")}</h2>
         <Form
           onSubmit={async () => {
-            const r = await api<{ settings: AdminSettings }>("admin/settings", { method: "POST", body: JSON.stringify(settings) });
-            setSettings(r.settings);
+            await act("settingsSaved", async () => {
+              const r = await api<{ settings: AdminSettings }>("admin/settings", { method: "POST", body: JSON.stringify(settings) });
+              setSettings(r.settings);
+            });
           }}
         >
           <Field label={t("adminUpi")}>
@@ -185,9 +197,11 @@ export function AdminApp() {
         <h2 className="mb-3 font-semibold">{t("plans")}</h2>
         <Form
           onSubmit={async () => {
-            await api("admin/plans", { method: "POST", body: JSON.stringify({ name: planForm.name, price: Number(planForm.price), days: Number(planForm.days) }) });
-            setPlanForm({ name: "", price: "", days: "" });
-            await refresh();
+            await act("planAdded", async () => {
+              await api("admin/plans", { method: "POST", body: JSON.stringify({ name: planForm.name, price: Number(planForm.price), days: Number(planForm.days) }) });
+              setPlanForm({ name: "", price: "", days: "" });
+              await refresh();
+            });
           }}
         >
           <Field label={t("planName")}>
@@ -210,8 +224,10 @@ export function AdminApp() {
               kind="ghost"
               onClick={async () => {
                 if (!confirm(t("delete") + "?")) return;
-                await api(`admin/plans/${pl.id}/delete`, { method: "POST" });
-                await refresh();
+                await act("planDeleted", async () => {
+                  await api(`admin/plans/${pl.id}/delete`, { method: "POST" });
+                  await refresh();
+                });
               }}
             >
               {t("delete")}
@@ -237,10 +253,16 @@ export function AdminApp() {
                     </div>
                   </div>
                   <div className="flex flex-col gap-1">
-                    <Button kind="soft" onClick={() => api(`admin/plan-payments/${p.id}/verify`, { method: "POST" }).then(refresh)}>
+                    <Button
+                      kind="soft"
+                      onClick={() => act("paymentVerified", () => api(`admin/plan-payments/${p.id}/verify`, { method: "POST" }).then(refresh))}
+                    >
                       {t("verify")}
                     </Button>
-                    <Button kind="ghost" onClick={() => api(`admin/plan-payments/${p.id}/reject`, { method: "POST" }).then(refresh)}>
+                    <Button
+                      kind="ghost"
+                      onClick={() => act("paymentRejected", () => api(`admin/plan-payments/${p.id}/reject`, { method: "POST" }).then(refresh))}
+                    >
                       {t("reject")}
                     </Button>
                   </div>
@@ -280,8 +302,13 @@ export function AdminApp() {
           </Button>
         </Form>
       </Card>
-      <h2 className="mb-2 font-semibold">{t("shops")}</h2>
-      {shops.map((s) => (
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <h2 className="font-semibold">{t("shops")}</h2>
+        <Button kind="ghost" onClick={() => setShowDeleted((v) => !v)}>
+          {showDeleted ? t("hideDeleted") : t("showDeleted")}
+        </Button>
+      </div>
+      {shops.filter((s) => showDeleted || !s.deleted).map((s) => (
         <ShopRow key={s.shopId} shop={s} onChange={refresh} />
       ))}
     </Shell>
@@ -289,8 +316,12 @@ export function AdminApp() {
 }
 
 function ShopRow({ shop, onChange }: { shop: Shop; onChange: () => Promise<void> }) {
-  const { t } = useT();
+  const { t, err, lang } = useT();
+  const flash = useFlash();
+  const act = useAct();
   const [pin, setPin] = useState("");
+  const [pinResult, setPinResult] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
   const [email, setEmail] = useState(shop.ownerEmail);
   const [name, setName] = useState(shop.name);
   const [mobile, setMobile] = useState(shop.ownerMobile);
@@ -323,9 +354,11 @@ function ShopRow({ shop, onChange }: { shop: Shop; onChange: () => Promise<void>
         editing ? (
           <Form
             onSubmit={async () => {
-              await api(`admin/shops/${shop.shopId}/update`, { method: "POST", body: JSON.stringify({ name, ownerMobile: mobile, ownerEmail: email }) });
-              setEditing(false);
-              await onChange();
+              await act("shopUpdated", async () => {
+                await api(`admin/shops/${shop.shopId}/update`, { method: "POST", body: JSON.stringify({ name, ownerMobile: mobile, ownerEmail: email }) });
+                setEditing(false);
+                await onChange();
+              });
             }}
           >
             <Field label={t("shopName")}>
@@ -354,8 +387,10 @@ function ShopRow({ shop, onChange }: { shop: Shop; onChange: () => Promise<void>
                 kind="soft"
                 onClick={async () => {
                   const action = shop.disabled || shop.status === "expired" ? "activate" : "block";
-                  await api(`admin/shops/${shop.shopId}/${action}`, { method: "POST" });
-                  await onChange();
+                  await act(action === "activate" ? "shopActivated" : "shopBlocked", async () => {
+                    await api(`admin/shops/${shop.shopId}/${action}`, { method: "POST" });
+                    await onChange();
+                  });
                 }}
               >
                 {shop.disabled || shop.status === "expired" ? t("activate") : t("block")}
@@ -364,8 +399,10 @@ function ShopRow({ shop, onChange }: { shop: Shop; onChange: () => Promise<void>
                 kind="danger"
                 onClick={async () => {
                   if (!confirm(t("confirmDeleteShop"))) return;
-                  await api(`admin/shops/${shop.shopId}/delete`, { method: "POST" });
-                  await onChange();
+                  await act("shopDeleted", async () => {
+                    await api(`admin/shops/${shop.shopId}/delete`, { method: "POST" });
+                    await onChange();
+                  });
                 }}
               >
                 {t("deleteShop")}
@@ -376,16 +413,67 @@ function ShopRow({ shop, onChange }: { shop: Shop; onChange: () => Promise<void>
               <Button
                 kind="soft"
                 onClick={async () => {
-                  await api(`admin/shops/${shop.shopId}/reset-pin`, { method: "POST", body: JSON.stringify({ pin }) });
-                  setPin("");
+                  if (!validPin(pin)) {
+                    flash.error(t("pinInvalid"));
+                    return;
+                  }
+                  const next = pin;
+                  try {
+                    await api(`admin/shops/${shop.shopId}/reset-pin`, { method: "POST", body: JSON.stringify({ pin: next }) });
+                    setPinResult(next);
+                    setPin("");
+                    flash.ok(t("pinUpdated"));
+                  } catch (e) {
+                    flash.error(err((e as { code?: string }).code || "server"));
+                  }
                 }}
               >
                 {t("resetPin")}
               </Button>
             </div>
+            {pinResult && (
+              <div className="mt-3 rounded-xl border border-accent bg-[#edf7f4] p-3">
+                <div className="mb-1 text-sm font-semibold">{t("pinUpdated")}</div>
+                <div className="text-sm text-muted">{t("newPin")}</div>
+                <div className="pin-box mb-3">{pinResult}</div>
+                <div className="actions" style={{ marginTop: 0 }}>
+                  <Button
+                    kind="soft"
+                    onClick={async () => {
+                      await navigator.clipboard.writeText(pinResult);
+                      setCopied(true);
+                      setTimeout(() => setCopied(false), 1500);
+                    }}
+                  >
+                    {copied ? t("copied") : t("copy")}
+                  </Button>
+                  <a
+                    className="btn-soft"
+                    href={waLink(
+                      shop.ownerMobile,
+                      lang === "ml"
+                        ? `${shop.name} (${shop.shopId}) — പുതിയ ഉടമ PIN: ${pinResult}`
+                        : `${shop.name} (${shop.shopId}) — your new owner PIN is ${pinResult}`,
+                    )}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {t("shareWhatsApp")}
+                  </a>
+                </div>
+              </div>
+            )}
           </>
         )
       )}
     </Card>
+  );
+}
+
+export function AdminApp() {
+  return (
+    <FlashHost>
+      <AdminInner />
+    </FlashHost>
   );
 }

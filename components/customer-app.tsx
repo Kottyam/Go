@@ -3,6 +3,7 @@
 import { useT } from "@/lib/i18n";
 import { inr, upiUrl } from "@/lib/logic";
 import { useEffect, useState } from "react";
+import { FlashHost, useAct } from "./flash";
 import { api, Button, Card, ErrorText, Field, Form, Shell } from "./ui";
 import { UpiQr } from "./upi-qr";
 
@@ -18,8 +19,9 @@ type State = {
   balance: number;
 };
 
-export function CustomerApp({ shopId, customerId }: { shopId: string; customerId?: string }) {
+function CustomerInner({ shopId, customerId }: { shopId: string; customerId?: string }) {
   const { t, lang } = useT();
+  const act = useAct();
   const [shopName, setShopName] = useState("");
   const [disabled, setDisabled] = useState(false);
   const [state, setState] = useState<State | null | "loading">("loading");
@@ -151,11 +153,13 @@ export function CustomerApp({ shopId, customerId }: { shopId: string; customerId
               onSubmit={async () => {
                 setBusy(true);
                 try {
-                  await api("customer/payments", { method: "POST", body: JSON.stringify({ amount: amt, utr, note }) });
-                  setUtr("");
-                  setNote("");
-                  setShowPay(false);
-                  await refresh();
+                  await act("paymentSent", async () => {
+                    await api("customer/payments", { method: "POST", body: JSON.stringify({ amount: amt, utr, note }) });
+                    setUtr("");
+                    setNote("");
+                    setShowPay(false);
+                    await refresh();
+                  });
                 } finally {
                   setBusy(false);
                 }
@@ -185,8 +189,10 @@ export function CustomerApp({ shopId, customerId }: { shopId: string; customerId
       <Card className="mb-4">
         <Form
           onSubmit={async () => {
-            await api("customer/place", { method: "POST", body: JSON.stringify({ place }) });
-            await refresh();
+            await act("placeSaved", async () => {
+              await api("customer/place", { method: "POST", body: JSON.stringify({ place }) });
+              await refresh();
+            });
           }}
         >
           <Field label={t("setPlace")}>
@@ -233,10 +239,12 @@ export function CustomerApp({ shopId, customerId }: { shopId: string; customerId
                 onClick={async () => {
                   setBusy(true);
                   try {
-                    await api("customer/orders", { method: "POST", body: JSON.stringify({ lines, place }) });
-                    setQty({});
-                    setTab("orders");
-                    await refresh();
+                    await act("orderPlaced", async () => {
+                      await api("customer/orders", { method: "POST", body: JSON.stringify({ lines, place }) });
+                      setQty({});
+                      setTab("orders");
+                      await refresh();
+                    });
                   } finally {
                     setBusy(false);
                   }
@@ -313,5 +321,13 @@ function OrderCard({ order, lang, badge }: { order: Order; lang: "en" | "ml"; ba
         <div className="font-semibold">{inr(order.total)}</div>
       </div>
     </Card>
+  );
+}
+
+export function CustomerApp(props: { shopId: string; customerId?: string }) {
+  return (
+    <FlashHost>
+      <CustomerInner {...props} />
+    </FlashHost>
   );
 }

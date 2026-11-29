@@ -124,8 +124,10 @@ function asShop(id: string, d: FirebaseFirestore.DocumentData): Shop {
 }
 
 export async function listShops(): Promise<Shop[]> {
-  const snap = await shops().orderBy("createdAt", "desc").get();
-  return snap.docs.map((d) => asShop(d.id, d.data()));
+  const snap = await shops().get();
+  return snap.docs
+    .map((d) => asShop(d.id, d.data()))
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 }
 
 export async function getShop(shopId: string): Promise<Shop | null> {
@@ -491,11 +493,18 @@ export async function deleteShop(shopId: string) {
   await db().runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists) throw new DataError("not_found");
-    const mobile = snap.data()?.ownerMobile as string | undefined;
-    const mref = mobile ? mobiles().doc(mobile) : null;
-    const m = mref ? await tx.get(mref) : null;
+    const data = snap.data() || {};
+    if (data.deleted) return;
+    const raw = data.ownerMobile != null ? String(data.ownerMobile) : "";
+    const keys = [...new Set([raw, normMobile(raw)].filter(Boolean))];
+    const drop = [];
+    for (const key of keys) {
+      const mref = mobiles().doc(key);
+      const m = await tx.get(mref);
+      if (m.exists && m.data()?.shopId === id) drop.push(mref);
+    }
     tx.update(ref, { deleted: true, disabled: true, deletedAt: Date.now() });
-    if (mref && m?.exists && m.data()?.shopId === id) tx.delete(mref);
+    for (const mref of drop) tx.delete(mref);
   });
 }
 

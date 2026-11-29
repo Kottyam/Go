@@ -4,6 +4,7 @@ import { googleIdToken } from "@/lib/firebase-client";
 import { useT } from "@/lib/i18n";
 import { inr, upiUrl } from "@/lib/logic";
 import { useEffect, useMemo, useState } from "react";
+import { FlashHost, useAct, useFlash } from "./flash";
 import { api, Button, Card, ErrorText, Field, Form, Shell } from "./ui";
 import { UpiQr } from "./upi-qr";
 
@@ -47,8 +48,9 @@ type Billing = {
 type Tab = "orders" | "items" | "customers" | "settings" | "plan";
 
 
-export function OwnerApp() {
-  const { t } = useT();
+function OwnerInner() {
+  const { t, err } = useT();
+  const flash = useFlash();
   const [state, setState] = useState<State | null | "loading">("loading");
   const [login, setLogin] = useState("");
   const [pin, setPin] = useState("");
@@ -144,8 +146,14 @@ export function OwnerApp() {
               </div>
               <Button
                 onClick={async () => {
-                  await api("owner/select-shop", { method: "POST", body: JSON.stringify({ shopId: s.shopId }) });
-                  await refresh();
+                  try {
+                    await api("owner/select-shop", { method: "POST", body: JSON.stringify({ shopId: s.shopId }) });
+                    await refresh();
+                  } catch (e) {
+                    const code = (e as { code?: string }).code || "server";
+                    setError(code);
+                    flash.error(err(code));
+                  }
                 }}
               >
                 {t("signIn")}
@@ -185,8 +193,12 @@ export function OwnerApp() {
             className="max-w-[10rem]"
             value={state.shop.shopId}
             onChange={async (e) => {
-              await api("owner/select-shop", { method: "POST", body: JSON.stringify({ shopId: e.target.value }) });
-              await refresh();
+              try {
+                await api("owner/select-shop", { method: "POST", body: JSON.stringify({ shopId: e.target.value }) });
+                await refresh();
+              } catch (ex) {
+                flash.error(err((ex as { code?: string }).code || "server"));
+              }
             }}
           >
             {state.shops.map((s) => (
@@ -246,6 +258,7 @@ function placeKey(p?: string) {
 
 function Orders({ state, onChange }: { state: State; onChange: () => Promise<void> }) {
   const { t, lang } = useT();
+  const act = useAct();
   const [filter, setFilter] = useState("");
   const todayKey = new Date().toDateString();
   const today = state.orders.filter((o) => new Date(o.createdAt).toDateString() === todayKey).length;
@@ -295,10 +308,10 @@ function Orders({ state, onChange }: { state: State; onChange: () => Promise<voi
                   </div>
                 </div>
                 <div className="flex flex-col gap-1">
-                  <Button kind="soft" onClick={() => api(`owner/payments/${p.id}/verify`, { method: "POST" }).then(onChange)}>
+                  <Button kind="soft" onClick={() => act("paymentVerified", () => api(`owner/payments/${p.id}/verify`, { method: "POST" }).then(onChange))}>
                     {t("verify")}
                   </Button>
-                  <Button kind="ghost" onClick={() => api(`owner/payments/${p.id}/reject`, { method: "POST" }).then(onChange)}>
+                  <Button kind="ghost" onClick={() => act("paymentRejected", () => api(`owner/payments/${p.id}/reject`, { method: "POST" }).then(onChange))}>
                     {t("reject")}
                   </Button>
                 </div>
@@ -345,7 +358,7 @@ function Orders({ state, onChange }: { state: State; onChange: () => Promise<voi
               <div className="text-right">
                 <div className="font-semibold">{inr(o.total)}</div>
                 {!done && (
-                  <Button className="mt-2" kind="soft" onClick={() => api(`owner/orders/${o.id}/done`, { method: "POST" }).then(onChange)}>
+                  <Button className="mt-2" kind="soft" onClick={() => act("markedDone", () => api(`owner/orders/${o.id}/done`, { method: "POST" }).then(onChange))}>
                     {t("markDone")}
                   </Button>
                 )}
@@ -370,6 +383,7 @@ function Stat({ label, value }: { label: string; value: string }) {
 
 function Items({ state, onChange }: { state: State; onChange: () => Promise<void> }) {
   const { t } = useT();
+  const act = useAct();
   const [name, setName] = useState("");
   const [price, setPrice] = useState("");
   const [editing, setEditing] = useState<Item | null>(null);
@@ -379,10 +393,12 @@ function Items({ state, onChange }: { state: State; onChange: () => Promise<void
       <Card className="mb-4">
         <Form
           onSubmit={async () => {
-            await api("owner/items", { method: "POST", body: JSON.stringify({ name, price: Number(price) }) });
-            setName("");
-            setPrice("");
-            await onChange();
+            await act("itemAdded", async () => {
+              await api("owner/items", { method: "POST", body: JSON.stringify({ name, price: Number(price) }) });
+              setName("");
+              setPrice("");
+              await onChange();
+            });
           }}
         >
           <Field label={t("name")}>
@@ -400,9 +416,11 @@ function Items({ state, onChange }: { state: State; onChange: () => Promise<void
           {editing?.id === it.id ? (
             <Form
               onSubmit={async () => {
-                await api(`owner/items/${it.id}`, { method: "PATCH", body: JSON.stringify({ name: editing.name, price: Number(editing.price) }) });
-                setEditing(null);
-                await onChange();
+                await act("itemUpdated", async () => {
+                  await api(`owner/items/${it.id}`, { method: "PATCH", body: JSON.stringify({ name: editing.name, price: Number(editing.price) }) });
+                  setEditing(null);
+                  await onChange();
+                });
               }}
             >
               <Field label={t("name")}>
@@ -423,7 +441,7 @@ function Items({ state, onChange }: { state: State; onChange: () => Promise<void
               <div className="font-medium">{it.name}</div>
               <div className="text-sm text-muted">{inr(it.price)}</div>
               <div className="actions">
-                <Button kind={it.on ? "soft" : "ghost"} onClick={() => api(`owner/items/${it.id}`, { method: "PATCH", body: JSON.stringify({ on: !it.on }) }).then(onChange)}>
+                <Button kind={it.on ? "soft" : "ghost"} onClick={() => act("itemUpdated", () => api(`owner/items/${it.id}`, { method: "PATCH", body: JSON.stringify({ on: !it.on }) }).then(onChange))}>
                   {it.on ? t("available") : t("off")}
                 </Button>
                 <Button kind="soft" onClick={() => setEditing(it)}>
@@ -433,8 +451,10 @@ function Items({ state, onChange }: { state: State; onChange: () => Promise<void
                   kind="danger"
                   onClick={async () => {
                     if (!confirm(t("confirmDeleteItem"))) return;
-                    await api(`owner/items/${it.id}`, { method: "DELETE" });
-                    await onChange();
+                    await act("itemDeleted", async () => {
+                      await api(`owner/items/${it.id}`, { method: "DELETE" });
+                      await onChange();
+                    });
                   }}
                 >
                   {t("delete")}
@@ -450,6 +470,7 @@ function Items({ state, onChange }: { state: State; onChange: () => Promise<void
 
 function Customers({ state, onChange }: { state: State; onChange: () => Promise<void> }) {
   const { t } = useT();
+  const act = useAct();
   const [name, setName] = useState("");
   const [mobile, setMobile] = useState("");
   const [share, setShare] = useState<Share | null>(null);
@@ -463,11 +484,13 @@ function Customers({ state, onChange }: { state: State; onChange: () => Promise<
       <Card className="mb-4">
         <Form
           onSubmit={async () => {
-            const r = await api<Share>("owner/customers", { method: "POST", body: JSON.stringify({ name, mobile }) });
-            setName("");
-            setMobile("");
-            setShare(r);
-            await onChange();
+            await act("customerAdded", async () => {
+              const r = await api<Share>("owner/customers", { method: "POST", body: JSON.stringify({ name, mobile }) });
+              setName("");
+              setMobile("");
+              setShare(r);
+              await onChange();
+            });
           }}
         >
           <Field label={t("name")}>
@@ -486,9 +509,11 @@ function Customers({ state, onChange }: { state: State; onChange: () => Promise<
           {editing?.id === c.id ? (
             <Form
               onSubmit={async () => {
-                await api(`owner/customers/${c.id}`, { method: "PATCH", body: JSON.stringify({ name: editing.name, mobile: editing.mobile }) });
-                setEditing(null);
-                await onChange();
+                await act("customerUpdated", async () => {
+                  await api(`owner/customers/${c.id}`, { method: "PATCH", body: JSON.stringify({ name: editing.name, mobile: editing.mobile }) });
+                  setEditing(null);
+                  await onChange();
+                });
               }}
             >
               <Field label={t("name")}>
@@ -521,8 +546,10 @@ function Customers({ state, onChange }: { state: State; onChange: () => Promise<
                 <Button
                   kind="ghost"
                   onClick={async () => {
-                    const r = await api<Share>(`owner/customers/${c.id}/reset-code`, { method: "POST" });
-                    setShare(r);
+                    await act("customerUpdated", async () => {
+                      const r = await api<Share>(`owner/customers/${c.id}/reset-code`, { method: "POST" });
+                      setShare(r);
+                    });
                   }}
                 >
                   {t("resetCode")}
@@ -534,8 +561,10 @@ function Customers({ state, onChange }: { state: State; onChange: () => Promise<
                   kind="danger"
                   onClick={async () => {
                     if (!confirm(t("confirmDeleteCustomer"))) return;
-                    await api(`owner/customers/${c.id}`, { method: "DELETE" });
-                    await onChange();
+                    await act("customerDeleted", async () => {
+                      await api(`owner/customers/${c.id}`, { method: "DELETE" });
+                      await onChange();
+                    });
                   }}
                 >
                   {t("delete")}
@@ -553,13 +582,15 @@ function Customers({ state, onChange }: { state: State; onChange: () => Promise<
             </h3>
             <Form
               onSubmit={async () => {
-                await api("owner/payments", {
-                  method: "POST",
-                  body: JSON.stringify({ customerId: payFor.id, amount: Number(amount), method }),
+                await act("paymentRecorded", async () => {
+                  await api("owner/payments", {
+                    method: "POST",
+                    body: JSON.stringify({ customerId: payFor.id, amount: Number(amount), method }),
+                  });
+                  setPayFor(null);
+                  setAmount("");
+                  await onChange();
                 });
-                setPayFor(null);
-                setAmount("");
-                await onChange();
               }}
             >
               <Field label={t("amount")}>
@@ -589,6 +620,7 @@ function Customers({ state, onChange }: { state: State; onChange: () => Promise<
 
 function Settings({ state, onChange }: { state: State; onChange: () => Promise<void> }) {
   const { t } = useT();
+  const act = useAct();
   const shop = state.shop!;
   const [name, setName] = useState(shop.name);
   const [upiId, setUpiId] = useState(shop.upiId || "");
@@ -602,10 +634,12 @@ function Settings({ state, onChange }: { state: State; onChange: () => Promise<v
       <h2 className="mb-3 font-semibold">{t("settings")}</h2>
       <Form
         onSubmit={async () => {
-          await api("owner/shop", { method: "POST", body: JSON.stringify({ name, upiId }) });
-          setSaved(true);
-          setTimeout(() => setSaved(false), 1500);
-          await onChange();
+          await act("settingsSaved", async () => {
+            await api("owner/shop", { method: "POST", body: JSON.stringify({ name, upiId }) });
+            setSaved(true);
+            setTimeout(() => setSaved(false), 1500);
+            await onChange();
+          });
         }}
       >
         <Field label={t("shopName")}>
@@ -679,6 +713,7 @@ function PlanBanner({ billing, onRenew }: { billing: Billing; onRenew: () => voi
 
 function RenewPlan({ billing, onChange, locked }: { billing: Billing; onChange: () => Promise<void>; locked?: boolean }) {
   const { t, lang } = useT();
+  const act = useAct();
   const [planId, setPlanId] = useState(billing.plans[0]?.id || "");
   const [utr, setUtr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -750,9 +785,11 @@ function RenewPlan({ billing, onChange, locked }: { billing: Billing; onChange: 
             onSubmit={async () => {
               setBusy(true);
               try {
-                await api("owner/plan-payments", { method: "POST", body: JSON.stringify({ planId: plan.id, utr }) });
-                setUtr("");
-                await onChange();
+                await act("planPaymentSent", async () => {
+                  await api("owner/plan-payments", { method: "POST", body: JSON.stringify({ planId: plan.id, utr }) });
+                  setUtr("");
+                  await onChange();
+                });
               } finally {
                 setBusy(false);
               }
@@ -768,5 +805,13 @@ function RenewPlan({ billing, onChange, locked }: { billing: Billing; onChange: 
         )}
       </Card>
     </div>
+  );
+}
+
+export function OwnerApp() {
+  return (
+    <FlashHost>
+      <OwnerInner />
+    </FlashHost>
   );
 }
