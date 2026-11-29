@@ -11,6 +11,12 @@ describe("logic", () => {
     const orders = [{ customerId: "c1", total: 100 }, { customerId: "c1", total: 50 }, { customerId: "c2", total: 10 }];
     const pays = [{ customerId: "c1", amount: 30 }];
     assert.equal(balanceOf("c1", orders, pays), 120);
+    const mixed = [
+      { customerId: "c1", amount: 30, status: "verified" },
+      { customerId: "c1", amount: 20, status: "pending" },
+      { customerId: "c1", amount: 10, status: "rejected" },
+    ];
+    assert.equal(balanceOf("c1", orders, mixed), 120);
   });
   it("normalizes ids and builds UPI links", () => {
     assert.equal(normShopId(" ab-12 "), "AB12");

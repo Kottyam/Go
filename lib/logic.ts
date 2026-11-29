@@ -7,14 +7,24 @@ export function linesTotal(lines: { qty: number; price: number }[]) {
   return Math.round(lines.reduce((s, l) => s + l.qty * l.price, 0) * 100) / 100;
 }
 
+export function paymentCounts(p: { status?: string }) {
+  return !p.status || p.status === "verified";
+}
+
 export function balanceOf(
   customerId: string,
   orders: { customerId: string; total: number }[],
-  payments: { customerId: string; amount: number }[],
+  payments: { customerId: string; amount: number; status?: string }[],
 ) {
   const sales = orders.filter((o) => o.customerId === customerId).reduce((s, o) => s + o.total, 0);
-  const paid = payments.filter((p) => p.customerId === customerId).reduce((s, p) => s + p.amount, 0);
+  const paid = payments
+    .filter((p) => p.customerId === customerId && paymentCounts(p))
+    .reduce((s, p) => s + p.amount, 0);
   return Math.round((sales - paid) * 100) / 100;
+}
+
+export function normPlace(raw: string) {
+  return raw.trim().replace(/\s+/g, " ").slice(0, 80);
 }
 
 export function upiUrl(upi: string, payee: string, amount: number, note = "Go Service") {

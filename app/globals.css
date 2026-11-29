@@ -60,3 +60,6 @@ input:focus, select:focus, textarea:focus { border-color: var(--color-accent); b
 .sheet .card { width: 100%; max-width: 28rem; }
 .text-muted { color: var(--color-muted); }
 .text-danger { color: var(--color-danger); }
+
+.chip { border: 1px solid var(--color-line); background: var(--color-card); color: var(--color-ink); border-radius: 999px; padding: 0.35rem 0.75rem; font: inherit; font-size: 0.85rem; cursor: pointer; }
+.chip.on { background: var(--color-accent); color: #fff; border-color: var(--color-accent); }

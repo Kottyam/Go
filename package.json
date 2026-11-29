@@ -16,6 +16,7 @@
     "firebase-admin": "^13.6.0",
     "jose": "^6.1.2",
     "next": "^16.0.6",
+    "qrcode": "^1.5.4",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },
@@ -23,6 +24,7 @@
     "@tailwindcss/postcss": "^4.1.16",
     "@types/bcryptjs": "^2.4.6",
     "@types/node": "^24.9.2",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^19.2.2",
     "@types/react-dom": "^19.2.2",
     "eslint": "^9.39.1",

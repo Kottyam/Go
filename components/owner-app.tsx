@@ -3,16 +3,36 @@
 import { googleIdToken } from "@/lib/firebase-client";
 import { useT } from "@/lib/i18n";
 import { inr } from "@/lib/logic";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api, Button, Card, ErrorText, Field, Form, Shell } from "./ui";
 
 type Shop = { shopId: string; name: string; ownerMobile: string; ownerEmail?: string; upiId: string };
 type Item = { id: string; name: string; price: number; on: boolean };
-type Customer = { id: string; name: string; mobile: string };
-type Order = { id: string; customerId: string; customerName: string; lines: { name: string; qty: number; price: number }[]; total: number; status: "new" | "delivered"; createdAt: number };
-type Payment = { id: string; customerId: string; amount: number; method: "cash" | "upi"; createdAt: number };
+type Customer = { id: string; name: string; mobile: string; place?: string };
+type Order = {
+  id: string;
+  customerId: string;
+  customerName: string;
+  lines: { name: string; qty: number; price: number }[];
+  total: number;
+  status: "new" | "done" | "delivered";
+  place?: string;
+  createdAt: number;
+};
+type Payment = {
+  id: string;
+  customerId: string;
+  amount: number;
+  method: "cash" | "upi";
+  status?: "pending" | "verified" | "rejected";
+  source?: "owner" | "customer";
+  note?: string;
+  utr?: string;
+  createdAt: number;
+};
 type State = { shop: Shop | null; shops: Shop[]; needsShop?: boolean; items: Item[]; customers: Customer[]; orders: Order[]; payments: Payment[]; dues: Record<string, number> };
 type Share = { code: string; link: string; wa: string; text: string; customer: Customer };
+type Tab = "orders" | "items" | "customers" | "settings";
 
 export function OwnerApp() {
   const { t } = useT();
@@ -21,7 +41,7 @@ export function OwnerApp() {
   const [pin, setPin] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState<"orders" | "items" | "customers">("orders");
+  const [tab, setTab] = useState<Tab>("orders");
 
   async function refresh() {
     const me = await api<{ session: { role?: string; shopId?: string } | null }>("me");
@@ -155,7 +175,7 @@ export function OwnerApp() {
         </Button>
       </div>
       <nav className="tabbar">
-        {(["orders", "customers", "items"] as const).map((k) => (
+        {(["orders", "customers", "items", "settings"] as const).map((k) => (
           <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)} type="button">
             {t(k)}
           </button>
@@ -164,6 +184,7 @@ export function OwnerApp() {
       {tab === "orders" && <Orders state={state} onChange={refresh} />}
       {tab === "items" && <Items state={state} onChange={refresh} />}
       {tab === "customers" && <Customers state={state} onChange={refresh} />}
+      {tab === "settings" && <Settings state={state} onChange={refresh} />}
     </Shell>
   );
 }
@@ -185,12 +206,37 @@ function CopyLink({ label, value }: { label: string; value: string }) {
   );
 }
 
+function placeKey(p?: string) {
+  return (p || "").trim();
+}
+
 function Orders({ state, onChange }: { state: State; onChange: () => Promise<void> }) {
   const { t, lang } = useT();
-  const fresh = state.orders.filter((o) => o.status === "new");
+  const [filter, setFilter] = useState("");
   const todayKey = new Date().toDateString();
   const today = state.orders.filter((o) => new Date(o.createdAt).toDateString() === todayKey).length;
   const totalDue = Object.values(state.dues).reduce((s, n) => s + Math.max(0, n), 0);
+  const pending = state.payments.filter((p) => p.status === "pending");
+  const counts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const o of state.orders) {
+      const k = placeKey(o.place);
+      map[k] = (map[k] || 0) + 1;
+    }
+    return map;
+  }, [state.orders]);
+  const places = Object.keys(counts).sort((a, b) => (a === "" ? 1 : b === "" ? -1 : a.localeCompare(b)));
+  const shown = state.orders
+    .filter((o) => !filter || placeKey(o.place) === filter)
+    .slice()
+    .sort((a, b) => {
+      const pa = placeKey(a.place);
+      const pb = placeKey(b.place);
+      if (pa !== pb) return pa.localeCompare(pb);
+      return b.createdAt - a.createdAt;
+    });
+  const nameOf = (id: string) => state.customers.find((c) => c.id === id)?.name || id;
+
   return (
     <div>
       <div className="mb-4 grid grid-cols-3 gap-2 text-center">
@@ -198,31 +244,83 @@ function Orders({ state, onChange }: { state: State; onChange: () => Promise<voi
         <Stat label={t("totalDues")} value={inr(totalDue)} />
         <Stat label={t("customers")} value={String(state.customers.length)} />
       </div>
-      <h3 className="mb-2 font-semibold">{t("statusNew")}</h3>
-      {fresh.length === 0 && <p className="mb-4 text-sm text-muted">{t("noOrders")}</p>}
-      {fresh.map((o) => (
-        <Card key={o.id} className="mb-2">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <div className="font-medium">{o.customerName}</div>
-              <div className="text-sm text-muted">{new Date(o.createdAt).toLocaleString(lang === "ml" ? "ml-IN" : "en-IN")}</div>
-              <ul className="mt-1 text-sm">
-                {o.lines.map((l, i) => (
-                  <li key={i}>
-                    {l.qty} × {l.name}
-                  </li>
-                ))}
-              </ul>
+      {pending.length > 0 && (
+        <div className="mb-4">
+          <h3 className="mb-2 font-semibold">{t("pendingPayments")}</h3>
+          {pending.map((p) => (
+            <Card key={p.id} className="mb-2">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="font-medium">
+                    {nameOf(p.customerId)} · {inr(p.amount)}
+                  </div>
+                  <div className="text-sm text-muted">
+                    {t("upi")}
+                    {p.utr ? ` · ${p.utr}` : ""}
+                    {p.note ? ` · ${p.note}` : ""}
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <Button kind="soft" onClick={() => api(`owner/payments/${p.id}/verify`, { method: "POST" }).then(onChange)}>
+                    {t("verify")}
+                  </Button>
+                  <Button kind="ghost" onClick={() => api(`owner/payments/${p.id}/reject`, { method: "POST" }).then(onChange)}>
+                    {t("reject")}
+                  </Button>
+                </div>
+              </div>
+            </Card>
+          ))}
+        </div>
+      )}
+      {places.length > 0 && (
+        <div className="mb-3 flex flex-wrap gap-2">
+          <button type="button" className={`chip ${filter === "" ? "on" : ""}`} onClick={() => setFilter("")}>
+            {t("allPlaces")} ({state.orders.length})
+          </button>
+          {places.map((pl) => (
+            <button key={pl || "_none"} type="button" className={`chip ${filter === pl ? "on" : ""}`} onClick={() => setFilter(pl)}>
+              {pl || t("noPlace")} ({counts[pl]})
+            </button>
+          ))}
+        </div>
+      )}
+      <h3 className="mb-2 font-semibold">{t("orders")}</h3>
+      {shown.length === 0 && <p className="mb-4 text-sm text-muted">{t("noOrders")}</p>}
+      {shown.map((o) => {
+        const done = o.status === "done" || o.status === "delivered";
+        return (
+          <Card key={o.id} className="mb-2">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="font-medium">{o.customerName}</div>
+                <div className="text-sm text-muted">
+                  {t("placed")}
+                  {o.place ? ` · ${o.place}` : ""}
+                  {" · "}
+                  {new Date(o.createdAt).toLocaleString(lang === "ml" ? "ml-IN" : "en-IN")}
+                </div>
+                <ul className="mt-1 text-sm">
+                  {o.lines.map((l, i) => (
+                    <li key={i}>
+                      {l.qty} × {l.name}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <div className="text-right">
+                <div className="font-semibold">{inr(o.total)}</div>
+                {!done && (
+                  <Button className="mt-2" kind="soft" onClick={() => api(`owner/orders/${o.id}/done`, { method: "POST" }).then(onChange)}>
+                    {t("markDone")}
+                  </Button>
+                )}
+                {done && <div className="mt-1 text-xs text-muted">{t("done")}</div>}
+              </div>
             </div>
-            <div className="text-right">
-              <div className="font-semibold">{inr(o.total)}</div>
-              <Button className="mt-2" onClick={() => api(`owner/orders/${o.id}/deliver`, { method: "POST" }).then(onChange)}>
-                {t("markDelivered")}
-              </Button>
-            </div>
-          </div>
-        </Card>
-      ))}
+          </Card>
+        );
+      })}
     </div>
   );
 }
@@ -240,6 +338,8 @@ function Items({ state, onChange }: { state: State; onChange: () => Promise<void
   const { t } = useT();
   const [name, setName] = useState("");
   const [price, setPrice] = useState("");
+  const [editing, setEditing] = useState<Item | null>(null);
+
   return (
     <div>
       <Card className="mb-4">
@@ -262,17 +362,54 @@ function Items({ state, onChange }: { state: State; onChange: () => Promise<void
       </Card>
       {state.items.length === 0 && <p className="text-sm text-muted">{t("noItems")}</p>}
       {state.items.map((it) => (
-        <Card key={it.id} className="mb-2 flex items-center justify-between gap-2">
-          <div>
-            <div className="font-medium">{it.name}</div>
-            <div className="text-sm text-muted">{inr(it.price)}</div>
-          </div>
-          <Button
-            kind={it.on ? "soft" : "ghost"}
-            onClick={() => api(`owner/items/${it.id}`, { method: "PATCH", body: JSON.stringify({ on: !it.on }) }).then(onChange)}
-          >
-            {it.on ? t("available") : t("off")}
-          </Button>
+        <Card key={it.id} className="mb-2">
+          {editing?.id === it.id ? (
+            <Form
+              onSubmit={async () => {
+                await api(`owner/items/${it.id}`, { method: "PATCH", body: JSON.stringify({ name: editing.name, price: Number(editing.price) }) });
+                setEditing(null);
+                await onChange();
+              }}
+            >
+              <Field label={t("name")}>
+                <input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} />
+              </Field>
+              <Field label={t("price")}>
+                <input inputMode="decimal" value={String(editing.price)} onChange={(e) => setEditing({ ...editing, price: Number(e.target.value) })} />
+              </Field>
+              <div className="flex gap-2">
+                <Button type="submit">{t("save")}</Button>
+                <Button kind="ghost" onClick={() => setEditing(null)}>
+                  {t("cancel")}
+                </Button>
+              </div>
+            </Form>
+          ) : (
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="font-medium">{it.name}</div>
+                <div className="text-sm text-muted">{inr(it.price)}</div>
+              </div>
+              <div className="flex flex-col items-end gap-1">
+                <Button kind={it.on ? "soft" : "ghost"} onClick={() => api(`owner/items/${it.id}`, { method: "PATCH", body: JSON.stringify({ on: !it.on }) }).then(onChange)}>
+                  {it.on ? t("available") : t("off")}
+                </Button>
+                <Button kind="ghost" onClick={() => setEditing(it)}>
+                  {t("edit")}
+                </Button>
+                <Button
+                  kind="danger"
+                  onClick={async () => {
+                    if (!confirm(t("confirmDeleteItem"))) return;
+                    await api(`owner/items/${it.id}`, { method: "DELETE" });
+                    await onChange();
+                  }}
+                >
+                  {t("delete")}
+                </Button>
+              </div>
+            </div>
+          )}
         </Card>
       ))}
     </div>
@@ -287,6 +424,7 @@ function Customers({ state, onChange }: { state: State; onChange: () => Promise<
   const [payFor, setPayFor] = useState<Customer | null>(null);
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState<"cash" | "upi">("cash");
+  const [editing, setEditing] = useState<Customer | null>(null);
 
   return (
     <div>
@@ -313,29 +451,68 @@ function Customers({ state, onChange }: { state: State; onChange: () => Promise<
       {state.customers.length === 0 && <p className="text-sm text-muted">{t("noCustomers")}</p>}
       {state.customers.map((c) => (
         <Card key={c.id} className="mb-2">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <div className="font-medium">{c.name}</div>
-              <div className="text-sm text-muted">{c.mobile}</div>
-              <div className="text-sm">
-                {t("due")}: {inr(state.dues[c.id] || 0)}
+          {editing?.id === c.id ? (
+            <Form
+              onSubmit={async () => {
+                await api(`owner/customers/${c.id}`, { method: "PATCH", body: JSON.stringify({ name: editing.name, mobile: editing.mobile }) });
+                setEditing(null);
+                await onChange();
+              }}
+            >
+              <Field label={t("name")}>
+                <input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} />
+              </Field>
+              <Field label={t("mobile")}>
+                <input inputMode="tel" value={editing.mobile} onChange={(e) => setEditing({ ...editing, mobile: e.target.value })} />
+              </Field>
+              <div className="flex gap-2">
+                <Button type="submit">{t("save")}</Button>
+                <Button kind="ghost" onClick={() => setEditing(null)}>
+                  {t("cancel")}
+                </Button>
+              </div>
+            </Form>
+          ) : (
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="font-medium">{c.name}</div>
+                <div className="text-sm text-muted">
+                  {c.mobile}
+                  {c.place ? ` · ${c.place}` : ""}
+                </div>
+                <div className="text-sm">
+                  {t("due")}: {inr(state.dues[c.id] || 0)}
+                </div>
+              </div>
+              <div className="flex flex-col items-end gap-1">
+                <Button kind="soft" onClick={() => setPayFor(c)}>
+                  {t("recordPayment")}
+                </Button>
+                <Button
+                  kind="ghost"
+                  onClick={async () => {
+                    const r = await api<Share>(`owner/customers/${c.id}/reset-code`, { method: "POST" });
+                    setShare(r);
+                  }}
+                >
+                  {t("resetCode")}
+                </Button>
+                <Button kind="ghost" onClick={() => setEditing(c)}>
+                  {t("edit")}
+                </Button>
+                <Button
+                  kind="danger"
+                  onClick={async () => {
+                    if (!confirm(t("confirmDeleteCustomer"))) return;
+                    await api(`owner/customers/${c.id}`, { method: "DELETE" });
+                    await onChange();
+                  }}
+                >
+                  {t("delete")}
+                </Button>
               </div>
             </div>
-            <div className="flex flex-col items-end gap-1">
-              <Button kind="soft" onClick={() => setPayFor(c)}>
-                {t("recordPayment")}
-              </Button>
-              <Button
-                kind="ghost"
-                onClick={async () => {
-                  const r = await api<Share>(`owner/customers/${c.id}/reset-code`, { method: "POST" });
-                  setShare(r);
-                }}
-              >
-                {t("resetCode")}
-              </Button>
-            </div>
-          </div>
+          )}
         </Card>
       ))}
       {payFor && (
@@ -377,6 +554,39 @@ function Customers({ state, onChange }: { state: State; onChange: () => Promise<
         </div>
       )}
     </div>
+  );
+}
+
+function Settings({ state, onChange }: { state: State; onChange: () => Promise<void> }) {
+  const { t } = useT();
+  const shop = state.shop!;
+  const [name, setName] = useState(shop.name);
+  const [upiId, setUpiId] = useState(shop.upiId || "");
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    setName(shop.name);
+    setUpiId(shop.upiId || "");
+  }, [shop.name, shop.upiId]);
+  return (
+    <Card>
+      <h2 className="mb-3 font-semibold">{t("settings")}</h2>
+      <Form
+        onSubmit={async () => {
+          await api("owner/shop", { method: "POST", body: JSON.stringify({ name, upiId }) });
+          setSaved(true);
+          setTimeout(() => setSaved(false), 1500);
+          await onChange();
+        }}
+      >
+        <Field label={t("shopName")}>
+          <input value={name} onChange={(e) => setName(e.target.value)} />
+        </Field>
+        <Field label={t("upiId")}>
+          <input value={upiId} onChange={(e) => setUpiId(e.target.value)} placeholder="shop@upi" />
+        </Field>
+        <Button type="submit">{saved ? t("saved") : t("saveSettings")}</Button>
+      </Form>
+    </Card>
   );
 }
 

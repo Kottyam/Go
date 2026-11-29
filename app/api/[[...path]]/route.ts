@@ -1,10 +1,10 @@
 import { ADMIN_ID, adminHash, checkSecret, clearAttempts, clearSessionCookie, hashSecret, isSession, rateLimit, readSession, requireRole, saveAdminHash, setSessionCookie, signSession, verifyGoogleIdToken } from "@/lib/auth";
 import { clientIp, err, ok, publicOrigin, readJson, type ErrCode } from "@/lib/api";
-import { DataError, addCustomer, createShop, customerShare, duesMap, getCustomer, getCustomerByMobile, getShop, getShopByMobile, listCustomers, listItems, listOrders, listPayments, listShops, markDelivered, patchItem, placeOrder, recordPayment, resetCustomerCode, resetOwnerPin, saveItem, setOwnerEmail, setShopDisabled, shopsForEmail } from "@/lib/data";
+import { DataError, addCustomer, createShop, customerShare, deleteCustomer, deleteItem, deleteShop, duesMap, getCustomer, getCustomerByMobile, getShop, getShopByMobile, listCustomers, listItems, listOrders, listPayments, listShops, markDone, patchItem, placeOrder, recordPayment, resetCustomerCode, resetOwnerPin, saveItem, setCustomerPlace, setOwnerEmail, setPaymentStatus, setShopDisabled, shopClosed, shopsForEmail, updateCustomer, updateOwnerShop, updateShopAdmin } from "@/lib/data";
 export const dynamic = "force-dynamic";
 
-function publicShop(s: { shopId: string; name: string; ownerMobile: string; ownerEmail: string; upiId: string; disabled: boolean; createdAt: number }) {
-  return { shopId: s.shopId, name: s.name, ownerMobile: s.ownerMobile, ownerEmail: s.ownerEmail, upiId: s.upiId, disabled: s.disabled, createdAt: s.createdAt };
+function publicShop(s: { shopId: string; name: string; ownerMobile: string; ownerEmail: string; upiId: string; disabled: boolean; deleted?: boolean; createdAt: number }) {
+  return { shopId: s.shopId, name: s.name, ownerMobile: s.ownerMobile, ownerEmail: s.ownerEmail, upiId: s.upiId, disabled: s.disabled || !!s.deleted, deleted: !!s.deleted, createdAt: s.createdAt };
 }
 
 function handleData(e: unknown) {
@@ -16,7 +16,7 @@ function handleData(e: unknown) {
 async function ownerShop(session: { shopId?: string; email?: string }) {
   if (!session.shopId) return null;
   const shop = await getShop(session.shopId);
-  if (!shop || shop.disabled) return null;
+  if (!shop || shopClosed(shop)) return null;
   if (session.email && shop.ownerEmail && shop.ownerEmail !== session.email) return null;
   return shop;
 }
@@ -33,7 +33,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ path?: string[]
     if (q.startsWith("shop/") && path.length === 2) {
       const shop = await getShop(path[1]!);
       if (!shop) return err("not_found", 404);
-      return ok({ shop: { shopId: shop.shopId, name: shop.name, disabled: shop.disabled } });
+      return ok({ shop: { shopId: shop.shopId, name: shop.name, disabled: shopClosed(shop) } });
     }
     if (q === "admin/shops") {
       const s = await requireRole("admin");
@@ -44,7 +44,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ path?: string[]
     if (q === "owner/state") {
       const s = await requireRole("owner");
       if (!isSession(s)) return s;
-      const mine = s.email ? (await shopsForEmail(s.email)).filter((x) => !x.disabled) : [];
+      const mine = s.email ? (await shopsForEmail(s.email)).filter((x) => !shopClosed(x)) : [];
       const shop = await ownerShop(s);
       if (!shop) return ok({ shop: null, shops: mine.map(publicShop), needsShop: true });
       const [items, customers, orders, payments] = await Promise.all([
@@ -68,16 +68,16 @@ export async function GET(req: Request, ctx: { params: Promise<{ path?: string[]
       const s = await requireRole("customer");
       if (!isSession(s)) return s;
       const shop = s.shopId ? await getShop(s.shopId) : null;
-      if (!shop || shop.disabled || !s.customerId) return err("shop_disabled", 403);
+      if (!shop || shopClosed(shop) || !s.customerId) return err("shop_disabled", 403);
       const customer = await getCustomer(shop.shopId, s.customerId);
-      if (!customer) return err("not_found", 404);
+      if (!customer || customer.deleted) return err("not_found", 404);
       const [items, orders, payments] = await Promise.all([listItems(shop.shopId), listOrders(shop.shopId), listPayments(shop.shopId)]);
       const mineOrders = orders.filter((o) => o.customerId === customer.id);
       const minePays = payments.filter((p) => p.customerId === customer.id);
       const { balanceOf } = await import("@/lib/logic");
       return ok({
         shop: { shopId: shop.shopId, name: shop.name, upiId: shop.upiId },
-        customer: { id: customer.id, name: customer.name, mobile: customer.mobile },
+        customer: { id: customer.id, name: customer.name, mobile: customer.mobile, place: customer.place || "" },
         items: items.filter((i) => i.on).map(({ on: _o, ...i }) => i),
         orders: mineOrders,
         payments: minePays,
@@ -156,6 +156,18 @@ export async function POST(req: Request, ctx: { params: Promise<{ path?: string[
         await setOwnerEmail(shopId, String(body.ownerEmail || ""));
         return ok();
       }
+      if (action === "update") {
+        await updateShopAdmin(shopId, {
+          name: body.name != null ? String(body.name) : undefined,
+          ownerMobile: body.ownerMobile != null ? String(body.ownerMobile) : undefined,
+          ownerEmail: body.ownerEmail != null ? String(body.ownerEmail) : undefined,
+        });
+        return ok();
+      }
+      if (action === "delete") {
+        await deleteShop(shopId);
+        return ok();
+      }
     }
 
     if (q === "owner/login") {
@@ -165,7 +177,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ path?: string[
       if (limited) return err(limited, 429);
       const digits = login.replace(/\D/g, "");
       const shop = digits.length >= 10 ? await getShopByMobile(login) : await getShop(login);
-      if (!shop) return err("bad_login", 401);
+      if (!shop || shop.deleted) return err("bad_login", 401);
       if (shop.disabled) return err("shop_disabled", 403);
       if (!(await checkSecret(pin, shop.ownerPinHash))) return err("bad_login", 401);
       await clearAttempts(ip, "owner", login);
@@ -183,7 +195,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ path?: string[
         return err("bad_login", 401);
       }
       const all = await shopsForEmail(email);
-      const active = all.filter((s) => !s.disabled);
+      const active = all.filter((s) => !shopClosed(s));
       if (!active.length) return err(all.length ? "shop_disabled" : "no_shop", 403);
       await clearAttempts(ip, "owner-google", ip);
       if (active.length === 1) {
@@ -200,8 +212,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ path?: string[
       if (!s.email) return err("unauthorized", 401);
       const shopId = String(body.shopId || "");
       const shop = (await shopsForEmail(s.email)).find((x) => x.shopId === shopId);
-      if (!shop) return err("no_shop", 403);
-      if (shop.disabled) return err("shop_disabled", 403);
+      if (!shop || shopClosed(shop)) return err(shop && shop.disabled ? "shop_disabled" : "no_shop", 403);
       await setSessionCookie(await signSession({ role: "owner", shopId: shop.shopId, email: s.email, mobile: shop.ownerMobile }, 30), 30);
       return ok({ role: "owner", shopId: shop.shopId });
     }
@@ -230,12 +241,23 @@ export async function POST(req: Request, ctx: { params: Promise<{ path?: string[
       const { customer, code } = await resetCustomerCode(shop.shopId, path[2]!);
       return ok({ customer: { id: customer.id, name: customer.name, mobile: customer.mobile }, ...customerShare(shop, customer, code, origin) });
     }
-    if (path[0] === "owner" && path[1] === "orders" && path[3] === "deliver") {
+    if (path[0] === "owner" && path[1] === "orders" && (path[3] === "done" || path[3] === "deliver")) {
       const s = await requireRole("owner");
       if (!isSession(s)) return s;
       const shop = await ownerShop(s);
       if (!shop) return err("unauthorized", 401);
-      await markDelivered(shop.shopId, path[2]!);
+      await markDone(shop.shopId, path[2]!);
+      return ok();
+    }
+    if (q === "owner/shop") {
+      const s = await requireRole("owner");
+      if (!isSession(s)) return s;
+      const shop = await ownerShop(s);
+      if (!shop) return err("unauthorized", 401);
+      await updateOwnerShop(shop.shopId, {
+        name: body.name != null ? String(body.name) : undefined,
+        upiId: body.upiId != null ? String(body.upiId) : undefined,
+      });
       return ok();
     }
     if (q === "owner/payments") {
@@ -247,8 +269,38 @@ export async function POST(req: Request, ctx: { params: Promise<{ path?: string[
         customerId: String(body.customerId || ""),
         amount: Number(body.amount),
         method: body.method === "upi" ? "upi" : "cash",
+        status: "verified",
+        source: "owner",
       });
       return ok({ payment }, 201);
+    }
+    if (path[0] === "owner" && path[1] === "payments" && path[3] === "verify") {
+      const s = await requireRole("owner");
+      if (!isSession(s)) return s;
+      const shop = await ownerShop(s);
+      if (!shop) return err("unauthorized", 401);
+      await setPaymentStatus(shop.shopId, path[2]!, "verified");
+      return ok();
+    }
+    if (path[0] === "owner" && path[1] === "payments" && path[3] === "reject") {
+      const s = await requireRole("owner");
+      if (!isSession(s)) return s;
+      const shop = await ownerShop(s);
+      if (!shop) return err("unauthorized", 401);
+      await setPaymentStatus(shop.shopId, path[2]!, "rejected");
+      return ok();
+    }
+    if (path[0] === "owner" && path[1] === "customers" && path.length === 3) {
+      const s = await requireRole("owner");
+      if (!isSession(s)) return s;
+      const shop = await ownerShop(s);
+      if (!shop) return err("unauthorized", 401);
+      await updateCustomer(shop.shopId, path[2]!, {
+        name: body.name != null ? String(body.name) : undefined,
+        mobile: body.mobile != null ? String(body.mobile) : undefined,
+        place: body.place != null ? String(body.place) : undefined,
+      });
+      return ok();
     }
 
     if (q === "customer/login") {
@@ -259,12 +311,13 @@ export async function POST(req: Request, ctx: { params: Promise<{ path?: string[
       const limited = await rateLimit(ip, "customer", `${shopId}:${mobile}`);
       if (limited) return err(limited, 429);
       const shop = await getShop(shopId);
-      if (!shop) return err("bad_login", 401);
+      if (!shop || shop.deleted) return err("bad_login", 401);
       if (shop.disabled) return err("shop_disabled", 403);
       const customer = await getCustomerByMobile(shop.shopId, mobile);
-      if (!customer) return err("bad_login", 401);
+      if (!customer || customer.deleted) return err("bad_login", 401);
       if (wantId && customer.id !== wantId) return err("bad_login", 401);
       if (!(await checkSecret(code, customer.codeHash))) return err("bad_login", 401);
+      if (body.place != null) await setCustomerPlace(shop.shopId, customer.id, String(body.place));
       await clearAttempts(ip, "customer", `${shopId}:${mobile}`);
       await setSessionCookie(
         await signSession({ role: "customer", shopId: shop.shopId, customerId: customer.id, mobile: customer.mobile }, 180),
@@ -276,11 +329,40 @@ export async function POST(req: Request, ctx: { params: Promise<{ path?: string[
       const s = await requireRole("customer");
       if (!isSession(s)) return s;
       const shop = s.shopId ? await getShop(s.shopId) : null;
-      if (!shop || shop.disabled || !s.customerId) return err("shop_disabled", 403);
+      if (!shop || shopClosed(shop) || !s.customerId) return err("shop_disabled", 403);
       const customer = await getCustomer(shop.shopId, s.customerId);
-      if (!customer) return err("not_found", 404);
-      const order = await placeOrder(shop.shopId, customer, Array.isArray(body.lines) ? (body.lines as { itemId: string; qty: number }[]) : []);
+      if (!customer || customer.deleted) return err("not_found", 404);
+      const order = await placeOrder(
+        shop.shopId,
+        customer,
+        Array.isArray(body.lines) ? (body.lines as { itemId: string; qty: number }[]) : [],
+        body.place != null ? String(body.place) : customer.place,
+      );
       return ok({ order }, 201);
+    }
+    if (q === "customer/place") {
+      const s = await requireRole("customer");
+      if (!isSession(s)) return s;
+      const shop = s.shopId ? await getShop(s.shopId) : null;
+      if (!shop || shopClosed(shop) || !s.customerId) return err("shop_disabled", 403);
+      await setCustomerPlace(shop.shopId, s.customerId, String(body.place || ""));
+      return ok();
+    }
+    if (q === "customer/payments") {
+      const s = await requireRole("customer");
+      if (!isSession(s)) return s;
+      const shop = s.shopId ? await getShop(s.shopId) : null;
+      if (!shop || shopClosed(shop) || !s.customerId) return err("shop_disabled", 403);
+      const payment = await recordPayment(shop.shopId, {
+        customerId: s.customerId,
+        amount: Number(body.amount),
+        method: "upi",
+        status: "pending",
+        source: "customer",
+        note: body.note != null ? String(body.note) : "",
+        utr: body.utr != null ? String(body.utr) : "",
+      });
+      return ok({ payment }, 201);
     }
     return err("not_found", 404);
   } catch (e) {
@@ -302,6 +384,54 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ path?: string
         price: body.price != null ? Number(body.price) : undefined,
         on: body.on != null ? Boolean(body.on) : undefined,
       });
+      return ok();
+    }
+    if (path[0] === "owner" && path[1] === "customers" && path[2]) {
+      const s = await requireRole("owner");
+      if (!isSession(s)) return s;
+      const shop = await ownerShop(s);
+      if (!shop) return err("unauthorized", 401);
+      await updateCustomer(shop.shopId, path[2], {
+        name: body.name != null ? String(body.name) : undefined,
+        mobile: body.mobile != null ? String(body.mobile) : undefined,
+        place: body.place != null ? String(body.place) : undefined,
+      });
+      return ok();
+    }
+    if (path[0] === "owner" && path[1] === "shop") {
+      const s = await requireRole("owner");
+      if (!isSession(s)) return s;
+      const shop = await ownerShop(s);
+      if (!shop) return err("unauthorized", 401);
+      await updateOwnerShop(shop.shopId, {
+        name: body.name != null ? String(body.name) : undefined,
+        upiId: body.upiId != null ? String(body.upiId) : undefined,
+      });
+      return ok();
+    }
+    return err("not_found", 404);
+  } catch (e) {
+    return handleData(e);
+  }
+}
+
+export async function DELETE(req: Request, ctx: { params: Promise<{ path?: string[] }> }) {
+  try {
+    const path = (await ctx.params).path || [];
+    if (path[0] === "owner" && path[1] === "items" && path[2]) {
+      const s = await requireRole("owner");
+      if (!isSession(s)) return s;
+      const shop = await ownerShop(s);
+      if (!shop) return err("unauthorized", 401);
+      await deleteItem(shop.shopId, path[2]);
+      return ok();
+    }
+    if (path[0] === "owner" && path[1] === "customers" && path[2]) {
+      const s = await requireRole("owner");
+      if (!isSession(s)) return s;
+      const shop = await ownerShop(s);
+      if (!shop) return err("unauthorized", 401);
+      await deleteCustomer(shop.shopId, path[2]);
       return ok();
     }
     return err("not_found", 404);

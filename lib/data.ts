@@ -14,6 +14,7 @@ import {
   waLink,
   normEmail,
   validEmail,
+  normPlace,
 } from "./logic";
 import { hashSecret } from "./auth";
 
@@ -25,11 +26,12 @@ export type Shop = {
   ownerEmail: string;
   upiId: string;
   disabled: boolean;
+  deleted: boolean;
   createdAt: number;
 };
 
-export type Item = { id: string; name: string; price: number; on: boolean; createdAt: number };
-export type Customer = { id: string; name: string; mobile: string; codeHash: string; createdAt: number };
+export type Item = { id: string; name: string; price: number; on: boolean; deleted?: boolean; createdAt: number };
+export type Customer = { id: string; name: string; mobile: string; codeHash: string; place?: string; deleted?: boolean; createdAt: number };
 export type OrderLine = { itemId: string; name: string; qty: number; price: number };
 export type Order = {
   id: string;
@@ -37,8 +39,10 @@ export type Order = {
   customerName: string;
   lines: OrderLine[];
   total: number;
-  status: "new" | "delivered";
+  status: "new" | "done" | "delivered";
+  place?: string;
   createdAt: number;
+  doneAt?: number;
   deliveredAt?: number;
 };
 export type Payment = {
@@ -46,7 +50,12 @@ export type Payment = {
   customerId: string;
   amount: number;
   method: "cash" | "upi";
+  status: "pending" | "verified" | "rejected";
+  source: "owner" | "customer";
+  note?: string;
+  utr?: string;
   createdAt: number;
+  resolvedAt?: number;
 };
 
 export class DataError extends Error {
@@ -77,6 +86,7 @@ function asShop(id: string, d: FirebaseFirestore.DocumentData): Shop {
     ownerEmail: d.ownerEmail || "",
     upiId: d.upiId || "",
     disabled: !!d.disabled,
+    deleted: !!d.deleted,
     createdAt: d.createdAt,
   };
 }
@@ -132,10 +142,10 @@ export async function createShop(input: {
     const mref = mobiles().doc(ownerMobile);
     if ((await tx.get(sref)).exists) throw new DataError("conflict", "shopId");
     if ((await tx.get(mref)).exists) throw new DataError("conflict", "mobile");
-    tx.set(sref, { name, ownerMobile, ownerPinHash, ownerEmail, upiId, disabled: false, createdAt });
+    tx.set(sref, { name, ownerMobile, ownerPinHash, ownerEmail, upiId, disabled: false, deleted: false, createdAt });
     tx.set(mref, { shopId });
   });
-  return { shopId, name, ownerMobile, ownerPinHash, ownerEmail, upiId, disabled: false, createdAt };
+  return { shopId, name, ownerMobile, ownerPinHash, ownerEmail, upiId, disabled: false, deleted: false, createdAt };
 }
 
 export async function resetOwnerPin(shopId: string, pin: string) {
@@ -164,7 +174,9 @@ export async function setOwnerEmail(shopId: string, email: string) {
 
 export async function listItems(shopId: string): Promise<Item[]> {
   const snap = await shopRef(shopId).collection("items").orderBy("createdAt", "asc").get();
-  return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Item, "id">) }));
+  return snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<Item, "id">) }))
+    .filter((i) => !i.deleted);
 }
 
 export async function saveItem(shopId: string, input: { id?: string; name: string; price: number; on?: boolean }) {
@@ -200,9 +212,10 @@ export async function patchItem(shopId: string, id: string, patch: Partial<Pick<
   await ref.update(upd);
 }
 
-export async function listCustomers(shopId: string): Promise<Customer[]> {
+export async function listCustomers(shopId: string, opts?: { includeDeleted?: boolean }): Promise<Customer[]> {
   const snap = await shopRef(shopId).collection("customers").orderBy("createdAt", "asc").get();
-  return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Customer, "id">) }));
+  const all = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Customer, "id">) }));
+  return opts?.includeDeleted ? all : all.filter((c) => !c.deleted);
 }
 
 export async function getCustomer(shopId: string, customerId: string): Promise<Customer | null> {
@@ -249,9 +262,9 @@ export async function listOrders(shopId: string): Promise<Order[]> {
   return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Order, "id">) }));
 }
 
-export async function placeOrder(shopId: string, customer: Customer, rawLines: { itemId: string; qty: number }[]) {
+export async function placeOrder(shopId: string, customer: Customer, rawLines: { itemId: string; qty: number }[], placeRaw?: string) {
   const items = await listItems(shopId);
-  const byId = new Map(items.filter((i) => i.on).map((i) => [i.id, i]));
+  const byId = new Map(items.filter((i) => i.on && !i.deleted).map((i) => [i.id, i]));
   const lines: OrderLine[] = [];
   for (const l of rawLines) {
     const item = byId.get(l.itemId);
@@ -262,44 +275,81 @@ export async function placeOrder(shopId: string, customer: Customer, rawLines: {
   if (!lines.length) throw new DataError("empty", "order");
   const total = linesTotal(lines);
   const createdAt = Date.now();
-  const ref = await shopRef(shopId).collection("orders").add({
+  const place = placeRaw != null ? normPlace(placeRaw) : normPlace(customer.place || "");
+  if (placeRaw != null && place !== (customer.place || "")) {
+    await shopRef(shopId).collection("customers").doc(customer.id).update({ place });
+  }
+  const payload: Record<string, unknown> = {
     customerId: customer.id,
     customerName: customer.name,
     lines,
     total,
     status: "new",
     createdAt,
-  });
-  return { id: ref.id, customerId: customer.id, customerName: customer.name, lines, total, status: "new" as const, createdAt };
+  };
+  if (place) payload.place = place;
+  const ref = await shopRef(shopId).collection("orders").add(payload);
+  return { id: ref.id, customerId: customer.id, customerName: customer.name, lines, total, status: "new" as const, place, createdAt };
 }
 
-export async function markDelivered(shopId: string, orderId: string) {
+export async function markDone(shopId: string, orderId: string) {
   const ref = shopRef(shopId).collection("orders").doc(orderId);
   const snap = await ref.get();
   if (!snap.exists) throw new DataError("not_found");
-  if (snap.data()?.status !== "new") throw new DataError("invalid", "status");
-  await ref.update({ status: "delivered", deliveredAt: Date.now() });
+  const st = snap.data()?.status;
+  if (st && st !== "new") throw new DataError("invalid", "status");
+  await ref.update({ status: "done", doneAt: Date.now() });
 }
 
 export async function listPayments(shopId: string): Promise<Payment[]> {
   const snap = await shopRef(shopId).collection("payments").orderBy("createdAt", "desc").get();
-  return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Payment, "id">) }));
+  return snap.docs.map((d) => {
+    const data = d.data() as Omit<Payment, "id">;
+    return {
+      id: d.id,
+      ...data,
+      status: data.status || "verified",
+      source: data.source || "owner",
+    };
+  });
 }
 
-export async function recordPayment(shopId: string, input: { customerId: string; amount: number; method: "cash" | "upi" }) {
+export async function recordPayment(
+  shopId: string,
+  input: {
+    customerId: string;
+    amount: number;
+    method: "cash" | "upi";
+    status?: "pending" | "verified";
+    source?: "owner" | "customer";
+    note?: string;
+    utr?: string;
+  },
+) {
   const amount = Math.round(Number(input.amount) * 100) / 100;
   if (!input.customerId || !Number.isFinite(amount) || amount <= 0) throw new DataError("invalid", "payment");
   if (input.method !== "cash" && input.method !== "upi") throw new DataError("invalid", "method");
   const c = await getCustomer(shopId, input.customerId);
-  if (!c) throw new DataError("not_found");
+  if (!c || c.deleted) throw new DataError("not_found");
   const createdAt = Date.now();
-  const ref = await shopRef(shopId).collection("payments").add({
-    customerId: input.customerId,
-    amount,
-    method: input.method,
-    createdAt,
-  });
-  return { id: ref.id, customerId: input.customerId, amount, method: input.method, createdAt };
+  const status = input.status || "verified";
+  const source = input.source || "owner";
+  const note = (input.note || "").trim().slice(0, 120);
+  const utr = (input.utr || "").trim().slice(0, 40);
+  const payload: Record<string, unknown> = { customerId: input.customerId, amount, method: input.method, status, source, createdAt };
+  if (note) payload.note = note;
+  if (utr) payload.utr = utr;
+  const ref = await shopRef(shopId).collection("payments").add(payload);
+  return { id: ref.id, customerId: input.customerId, amount, method: input.method, status, source, note, utr, createdAt } as Payment;
+}
+
+export async function setPaymentStatus(shopId: string, paymentId: string, status: "verified" | "rejected") {
+  const ref = shopRef(shopId).collection("payments").doc(paymentId);
+  const snap = await ref.get();
+  if (!snap.exists) throw new DataError("not_found");
+  const cur = (snap.data()?.status as string) || "verified";
+  if (cur !== "pending") throw new DataError("invalid", "status");
+  await ref.update({ status, resolvedAt: Date.now() });
 }
 
 export function duesMap(orders: Order[], payments: Payment[]) {
@@ -316,6 +366,136 @@ export function customerShare(shop: Shop, customer: Customer, code: string, orig
       ? `${shop.name} — നിങ്ങളുടെ ലോഗിൻ ലിങ്ക്: ${link}\n4-അക്ക കോഡ്: ${code}`
       : `${shop.name} — your login link: ${link}\nYour 4-digit code: ${code}`;
   return { code, link, wa: waLink(customer.mobile, text), text };
+}
+
+
+export async function updateShopAdmin(
+  shopId: string,
+  input: { name?: string; ownerMobile?: string; ownerEmail?: string },
+) {
+  const id = normShopId(shopId);
+  const ref = shopRef(id);
+  await db().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new DataError("not_found");
+    const cur = snap.data()!;
+    const upd: Record<string, unknown> = {};
+    if (input.name != null) {
+      const name = input.name.trim();
+      if (!name) throw new DataError("invalid", "shop");
+      upd.name = name;
+    }
+    if (input.ownerEmail != null) {
+      const ownerEmail = normEmail(input.ownerEmail);
+      if (!validEmail(ownerEmail)) throw new DataError("invalid", "email");
+      upd.ownerEmail = ownerEmail;
+    }
+    if (input.ownerMobile != null) {
+      const ownerMobile = normMobile(input.ownerMobile);
+      if (!validMobile(ownerMobile)) throw new DataError("invalid", "owner");
+      const old = cur.ownerMobile as string;
+      if (ownerMobile !== old) {
+        const nref = mobiles().doc(ownerMobile);
+        if ((await tx.get(nref)).exists) throw new DataError("conflict", "mobile");
+        tx.set(nref, { shopId: id });
+        tx.delete(mobiles().doc(old));
+        upd.ownerMobile = ownerMobile;
+      }
+    }
+    if (Object.keys(upd).length) tx.update(ref, upd);
+  });
+}
+
+export async function updateOwnerShop(shopId: string, input: { name?: string; upiId?: string }) {
+  const ref = shopRef(normShopId(shopId));
+  const snap = await ref.get();
+  if (!snap.exists) throw new DataError("not_found");
+  const upd: Record<string, unknown> = {};
+  if (input.name != null) {
+    const name = input.name.trim();
+    if (!name) throw new DataError("invalid", "shop");
+    upd.name = name;
+  }
+  if (input.upiId != null) {
+    const upiId = input.upiId.trim();
+    if (upiId && !validUpi(upiId)) throw new DataError("invalid", "upi");
+    upd.upiId = upiId;
+  }
+  if (Object.keys(upd).length) await ref.update(upd);
+}
+
+export async function deleteShop(shopId: string) {
+  const id = normShopId(shopId);
+  const ref = shopRef(id);
+  await db().runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new DataError("not_found");
+    const mobile = snap.data()?.ownerMobile as string | undefined;
+    tx.update(ref, { deleted: true, disabled: true, deletedAt: Date.now() });
+    if (mobile) {
+      const mref = mobiles().doc(mobile);
+      const m = await tx.get(mref);
+      if (m.exists && m.data()?.shopId === id) tx.delete(mref);
+    }
+  });
+}
+
+export function shopClosed(shop: Shop | null | undefined) {
+  return !shop || shop.disabled || shop.deleted;
+}
+
+export async function deleteItem(shopId: string, id: string) {
+  const ref = shopRef(shopId).collection("items").doc(id);
+  if (!(await ref.get()).exists) throw new DataError("not_found");
+  await ref.update({ deleted: true, on: false });
+}
+
+export async function updateCustomer(shopId: string, customerId: string, input: { name?: string; mobile?: string; place?: string }) {
+  const cref = shopRef(shopId).collection("customers").doc(customerId);
+  await db().runTransaction(async (tx) => {
+    const snap = await tx.get(cref);
+    if (!snap.exists || snap.data()?.deleted) throw new DataError("not_found");
+    const cur = snap.data()!;
+    const upd: Record<string, unknown> = {};
+    if (input.name != null) {
+      const name = input.name.trim();
+      if (!name) throw new DataError("invalid", "customer");
+      upd.name = name;
+    }
+    if (input.place != null) upd.place = normPlace(input.place);
+    if (input.mobile != null) {
+      const mobile = normMobile(input.mobile);
+      if (!validMobile(mobile)) throw new DataError("invalid", "customer");
+      const old = cur.mobile as string;
+      if (mobile !== old) {
+        const nref = shopRef(shopId).collection("customerMobiles").doc(mobile);
+        if ((await tx.get(nref)).exists) throw new DataError("conflict", "mobile");
+        tx.set(nref, { customerId });
+        tx.delete(shopRef(shopId).collection("customerMobiles").doc(old));
+        upd.mobile = mobile;
+      }
+    }
+    if (Object.keys(upd).length) tx.update(cref, upd);
+  });
+}
+
+export async function setCustomerPlace(shopId: string, customerId: string, place: string) {
+  await updateCustomer(shopId, customerId, { place });
+}
+
+export async function deleteCustomer(shopId: string, customerId: string) {
+  const cref = shopRef(shopId).collection("customers").doc(customerId);
+  await db().runTransaction(async (tx) => {
+    const snap = await tx.get(cref);
+    if (!snap.exists || snap.data()?.deleted) throw new DataError("not_found");
+    const mobile = snap.data()?.mobile as string | undefined;
+    tx.update(cref, { deleted: true, deletedAt: Date.now() });
+    if (mobile) {
+      const mref = shopRef(shopId).collection("customerMobiles").doc(mobile);
+      const m = await tx.get(mref);
+      if (m.exists && m.data()?.customerId === customerId) tx.delete(mref);
+    }
+  });
 }
 
 export { FieldValue, validCode };

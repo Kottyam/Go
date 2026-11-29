@@ -11,6 +11,7 @@ type Shop = {
   ownerEmail: string;
   upiId: string;
   disabled: boolean;
+  deleted?: boolean;
 };
 
 type Session = { role: string } | null;
@@ -23,7 +24,7 @@ export function AdminApp() {
   const [error, setError] = useState<string | null>(null);
   const [shops, setShops] = useState<Shop[]>([]);
   const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState({ shopId: "", name: "", ownerMobile: "", ownerPin: "", upiId: "", ownerEmail: "" });
+  const [form, setForm] = useState({ shopId: "", name: "", ownerMobile: "", ownerPin: "", ownerEmail: "" });
   const [pw, setPw] = useState({ open: false, current: "", next: "" });
 
   async function refresh() {
@@ -58,7 +59,7 @@ export function AdminApp() {
     setError(null);
     try {
       await api("admin/shops", { method: "POST", body: JSON.stringify(form) });
-      setForm({ shopId: "", name: "", ownerMobile: "", ownerPin: "", upiId: "", ownerEmail: "" });
+      setForm({ shopId: "", name: "", ownerMobile: "", ownerPin: "", ownerEmail: "" });
       await refresh();
     } catch (e) {
       setError((e as { code?: string }).code || "server");
@@ -145,9 +146,6 @@ export function AdminApp() {
           <Field label={t("ownerPin")}>
             <input inputMode="numeric" value={form.ownerPin} onChange={(e) => setForm({ ...form, ownerPin: e.target.value })} />
           </Field>
-          <Field label={t("upiId")}>
-            <input value={form.upiId} onChange={(e) => setForm({ ...form, upiId: e.target.value })} placeholder="shop@upi" />
-          </Field>
           <Field label={t("ownerEmail")} hint={t("optional")}>
             <input type="email" value={form.ownerEmail} onChange={(e) => setForm({ ...form, ownerEmail: e.target.value })} placeholder="owner@gmail.com" />
           </Field>
@@ -168,7 +166,10 @@ function ShopRow({ shop, onChange }: { shop: Shop; onChange: () => Promise<void>
   const { t } = useT();
   const [pin, setPin] = useState("");
   const [email, setEmail] = useState(shop.ownerEmail);
+  const [name, setName] = useState(shop.name);
+  const [mobile, setMobile] = useState(shop.ownerMobile);
   const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
   return (
     <Card className="mb-3">
       <div className="flex items-start justify-between gap-2">
@@ -180,48 +181,68 @@ function ShopRow({ shop, onChange }: { shop: Shop; onChange: () => Promise<void>
             {shop.ownerMobile}
             {shop.upiId ? ` · ${shop.upiId}` : ""}
             {shop.ownerEmail ? ` · ${shop.ownerEmail}` : ""}
-            {shop.disabled ? ` · ${t("disabled")}` : ""}
+            {shop.deleted ? ` · ${t("delete")}` : shop.disabled ? ` · ${t("disabled")}` : ""}
           </div>
         </div>
         <Button kind="ghost" onClick={() => setOpen((o) => !o)}>
           {open ? t("close") : "…"}
         </Button>
       </div>
-      {open && (
+      {open && !shop.deleted && (
         <div className="mt-3 space-y-2">
-          <div className="flex gap-2">
-            <input className="flex-1" placeholder={t("newPin")} inputMode="numeric" value={pin} onChange={(e) => setPin(e.target.value)} />
-            <Button
-              kind="soft"
-              onClick={async () => {
-                await api(`admin/shops/${shop.shopId}/reset-pin`, { method: "POST", body: JSON.stringify({ pin }) });
-                setPin("");
-              }}
-            >
-              {t("resetPin")}
-            </Button>
-          </div>
-          <div className="flex gap-2">
-            <input className="flex-1" type="email" placeholder={t("ownerEmail")} value={email} onChange={(e) => setEmail(e.target.value)} />
-            <Button
-              kind="soft"
-              onClick={async () => {
-                await api(`admin/shops/${shop.shopId}/email`, { method: "POST", body: JSON.stringify({ ownerEmail: email }) });
+          {editing ? (
+            <Form
+              onSubmit={async () => {
+                await api(`admin/shops/${shop.shopId}/update`, { method: "POST", body: JSON.stringify({ name, ownerMobile: mobile, ownerEmail: email }) });
+                setEditing(false);
                 await onChange();
               }}
             >
-              {t("setEmail")}
-            </Button>
-          </div>
-          <Button
-            kind="danger"
-            onClick={async () => {
-              await api(`admin/shops/${shop.shopId}/disable`, { method: "POST", body: JSON.stringify({ disabled: !shop.disabled }) });
-              await onChange();
-            }}
-          >
-            {shop.disabled ? t("enable") : t("disable")}
-          </Button>
+              <Field label={t("shopName")}>
+                <input value={name} onChange={(e) => setName(e.target.value)} />
+              </Field>
+              <Field label={t("ownerMobile")}>
+                <input inputMode="tel" value={mobile} onChange={(e) => setMobile(e.target.value)} />
+              </Field>
+              <Field label={t("ownerEmail")}>
+                <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+              </Field>
+              <div className="flex gap-2">
+                <Button type="submit">{t("save")}</Button>
+                <Button kind="ghost" onClick={() => setEditing(false)}>
+                  {t("cancel")}
+                </Button>
+              </div>
+            </Form>
+          ) : (
+            <>
+              <Button kind="soft" onClick={() => setEditing(true)}>
+                {t("editShop")}
+              </Button>
+              <div className="flex gap-2">
+                <input className="flex-1" placeholder={t("newPin")} inputMode="numeric" value={pin} onChange={(e) => setPin(e.target.value)} />
+                <Button
+                  kind="soft"
+                  onClick={async () => {
+                    await api(`admin/shops/${shop.shopId}/reset-pin`, { method: "POST", body: JSON.stringify({ pin }) });
+                    setPin("");
+                  }}
+                >
+                  {t("resetPin")}
+                </Button>
+              </div>
+              <Button
+                kind="danger"
+                onClick={async () => {
+                  if (!confirm(t("confirmDeleteShop"))) return;
+                  await api(`admin/shops/${shop.shopId}/delete`, { method: "POST" });
+                  await onChange();
+                }}
+              >
+                {t("deleteShop")}
+              </Button>
+            </>
+          )}
         </div>
       )}
     </Card>
