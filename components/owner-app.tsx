@@ -1,0 +1,411 @@
+"use client";
+
+import { googleIdToken } from "@/lib/firebase-client";
+import { useT } from "@/lib/i18n";
+import { inr } from "@/lib/logic";
+import { useEffect, useState } from "react";
+import { api, Button, Card, ErrorText, Field, Form, Shell } from "./ui";
+
+type Shop = { shopId: string; name: string; ownerMobile: string; ownerEmail?: string; upiId: string };
+type Item = { id: string; name: string; price: number; on: boolean };
+type Customer = { id: string; name: string; mobile: string };
+type Order = { id: string; customerId: string; customerName: string; lines: { name: string; qty: number; price: number }[]; total: number; status: "new" | "delivered"; createdAt: number };
+type Payment = { id: string; customerId: string; amount: number; method: "cash" | "upi"; createdAt: number };
+type State = { shop: Shop | null; shops: Shop[]; needsShop?: boolean; items: Item[]; customers: Customer[]; orders: Order[]; payments: Payment[]; dues: Record<string, number> };
+type Share = { code: string; link: string; wa: string; text: string; customer: Customer };
+
+export function OwnerApp() {
+  const { t } = useT();
+  const [state, setState] = useState<State | null | "loading">("loading");
+  const [login, setLogin] = useState("");
+  const [pin, setPin] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState<"orders" | "items" | "customers">("orders");
+
+  async function refresh() {
+    const me = await api<{ session: { role?: string; shopId?: string } | null }>("me");
+    if (me.session?.role !== "owner") {
+      setState(null);
+      return;
+    }
+    const s = await api<State>("owner/state");
+    setState(s);
+  }
+
+  useEffect(() => {
+    refresh().catch(() => setState(null));
+  }, []);
+
+  useEffect(() => {
+    if (!state || state === "loading" || !state.shop) return;
+    const tmr = setInterval(() => refresh().catch(() => undefined), 3000);
+    return () => clearInterval(tmr);
+  }, [state && state !== "loading" ? state.shop?.shopId : ""]);
+
+  async function pinLogin() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api("owner/login", { method: "POST", body: JSON.stringify({ login, pin }) });
+      setPin("");
+      await refresh();
+    } catch (e) {
+      setError((e as { code?: string }).code || "server");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function googleLogin() {
+    setBusy(true);
+    setError(null);
+    try {
+      const idToken = await googleIdToken();
+      await api("owner/google", { method: "POST", body: JSON.stringify({ idToken }) });
+      await refresh();
+    } catch (e) {
+      setError((e as { code?: string }).code || "bad_login");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (state === "loading") return <Shell title="Go Service" />;
+
+  if (!state) {
+    return (
+      <Shell title="Go Service" sub={t("owner")}>
+        <Card>
+          <ErrorText error={error} />
+          <Form onSubmit={pinLogin}>
+            <Field label={t("loginId")}>
+              <input value={login} onChange={(e) => setLogin(e.target.value)} autoComplete="username" />
+            </Field>
+            <Field label={t("pin")}>
+              <input type="password" inputMode="numeric" value={pin} onChange={(e) => setPin(e.target.value)} autoComplete="current-password" />
+            </Field>
+            <Button type="submit" disabled={busy}>
+              {busy ? t("signingIn") : t("signIn")}
+            </Button>
+          </Form>
+          <div className="or">{t("or")}</div>
+          <Button kind="soft" disabled={busy} onClick={googleLogin}>
+            {t("googleSignIn")}
+          </Button>
+        </Card>
+      </Shell>
+    );
+  }
+
+  if (!state.shop || state.needsShop) {
+    return (
+      <Shell title="Go Service" sub={t("pickShop")}>
+        <ErrorText error={error} />
+        {(state.shops || []).map((s) => (
+          <Card key={s.shopId} className="mb-2">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="font-semibold">{s.name}</div>
+                <div className="text-sm text-muted">{s.shopId}</div>
+              </div>
+              <Button
+                onClick={async () => {
+                  await api("owner/select-shop", { method: "POST", body: JSON.stringify({ shopId: s.shopId }) });
+                  await refresh();
+                }}
+              >
+                {t("signIn")}
+              </Button>
+            </div>
+          </Card>
+        ))}
+      </Shell>
+    );
+  }
+
+  return (
+    <Shell title={state.shop.name} sub={state.shop.shopId}>
+      <div className="mb-4 flex flex-wrap items-center gap-2 text-sm">
+        <CopyLink label={t("shopLink")} value={`${location.origin}/s/${state.shop.shopId}`} />
+        {state.shops?.length > 1 && (
+          <select
+            className="max-w-[10rem]"
+            value={state.shop.shopId}
+            onChange={async (e) => {
+              await api("owner/select-shop", { method: "POST", body: JSON.stringify({ shopId: e.target.value }) });
+              await refresh();
+            }}
+          >
+            {state.shops.map((s) => (
+              <option key={s.shopId} value={s.shopId}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+        )}
+        <Button
+          kind="ghost"
+          onClick={async () => {
+            await api("owner/logout", { method: "POST" });
+            setState(null);
+          }}
+        >
+          {t("signOut")}
+        </Button>
+      </div>
+      <nav className="tabbar">
+        {(["orders", "customers", "items"] as const).map((k) => (
+          <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)} type="button">
+            {t(k)}
+          </button>
+        ))}
+      </nav>
+      {tab === "orders" && <Orders state={state} onChange={refresh} />}
+      {tab === "items" && <Items state={state} onChange={refresh} />}
+      {tab === "customers" && <Customers state={state} onChange={refresh} />}
+    </Shell>
+  );
+}
+
+function CopyLink({ label, value }: { label: string; value: string }) {
+  const { t } = useT();
+  const [done, setDone] = useState(false);
+  return (
+    <Button
+      kind="ghost"
+      onClick={async () => {
+        await navigator.clipboard.writeText(value);
+        setDone(true);
+        setTimeout(() => setDone(false), 1500);
+      }}
+    >
+      {done ? t("copied") : label}
+    </Button>
+  );
+}
+
+function Orders({ state, onChange }: { state: State; onChange: () => Promise<void> }) {
+  const { t, lang } = useT();
+  const fresh = state.orders.filter((o) => o.status === "new");
+  const todayKey = new Date().toDateString();
+  const today = state.orders.filter((o) => new Date(o.createdAt).toDateString() === todayKey).length;
+  const totalDue = Object.values(state.dues).reduce((s, n) => s + Math.max(0, n), 0);
+  return (
+    <div>
+      <div className="mb-4 grid grid-cols-3 gap-2 text-center">
+        <Stat label={t("todayOrders")} value={String(today)} />
+        <Stat label={t("totalDues")} value={inr(totalDue)} />
+        <Stat label={t("customers")} value={String(state.customers.length)} />
+      </div>
+      <h3 className="mb-2 font-semibold">{t("statusNew")}</h3>
+      {fresh.length === 0 && <p className="mb-4 text-sm text-muted">{t("noOrders")}</p>}
+      {fresh.map((o) => (
+        <Card key={o.id} className="mb-2">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="font-medium">{o.customerName}</div>
+              <div className="text-sm text-muted">{new Date(o.createdAt).toLocaleString(lang === "ml" ? "ml-IN" : "en-IN")}</div>
+              <ul className="mt-1 text-sm">
+                {o.lines.map((l, i) => (
+                  <li key={i}>
+                    {l.qty} × {l.name}
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div className="text-right">
+              <div className="font-semibold">{inr(o.total)}</div>
+              <Button className="mt-2" onClick={() => api(`owner/orders/${o.id}/deliver`, { method: "POST" }).then(onChange)}>
+                {t("markDelivered")}
+              </Button>
+            </div>
+          </div>
+        </Card>
+      ))}
+    </div>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <Card className="py-3">
+      <div className="text-lg font-semibold">{value}</div>
+      <div className="text-xs text-muted">{label}</div>
+    </Card>
+  );
+}
+
+function Items({ state, onChange }: { state: State; onChange: () => Promise<void> }) {
+  const { t } = useT();
+  const [name, setName] = useState("");
+  const [price, setPrice] = useState("");
+  return (
+    <div>
+      <Card className="mb-4">
+        <Form
+          onSubmit={async () => {
+            await api("owner/items", { method: "POST", body: JSON.stringify({ name, price: Number(price) }) });
+            setName("");
+            setPrice("");
+            await onChange();
+          }}
+        >
+          <Field label={t("name")}>
+            <input value={name} onChange={(e) => setName(e.target.value)} />
+          </Field>
+          <Field label={t("price")}>
+            <input inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} />
+          </Field>
+          <Button type="submit">{t("addItem")}</Button>
+        </Form>
+      </Card>
+      {state.items.length === 0 && <p className="text-sm text-muted">{t("noItems")}</p>}
+      {state.items.map((it) => (
+        <Card key={it.id} className="mb-2 flex items-center justify-between gap-2">
+          <div>
+            <div className="font-medium">{it.name}</div>
+            <div className="text-sm text-muted">{inr(it.price)}</div>
+          </div>
+          <Button
+            kind={it.on ? "soft" : "ghost"}
+            onClick={() => api(`owner/items/${it.id}`, { method: "PATCH", body: JSON.stringify({ on: !it.on }) }).then(onChange)}
+          >
+            {it.on ? t("available") : t("off")}
+          </Button>
+        </Card>
+      ))}
+    </div>
+  );
+}
+
+function Customers({ state, onChange }: { state: State; onChange: () => Promise<void> }) {
+  const { t } = useT();
+  const [name, setName] = useState("");
+  const [mobile, setMobile] = useState("");
+  const [share, setShare] = useState<Share | null>(null);
+  const [payFor, setPayFor] = useState<Customer | null>(null);
+  const [amount, setAmount] = useState("");
+  const [method, setMethod] = useState<"cash" | "upi">("cash");
+
+  return (
+    <div>
+      <Card className="mb-4">
+        <Form
+          onSubmit={async () => {
+            const r = await api<Share>("owner/customers", { method: "POST", body: JSON.stringify({ name, mobile }) });
+            setName("");
+            setMobile("");
+            setShare(r);
+            await onChange();
+          }}
+        >
+          <Field label={t("name")}>
+            <input value={name} onChange={(e) => setName(e.target.value)} />
+          </Field>
+          <Field label={t("mobile")}>
+            <input inputMode="tel" value={mobile} onChange={(e) => setMobile(e.target.value)} />
+          </Field>
+          <Button type="submit">{t("addCustomer")}</Button>
+        </Form>
+      </Card>
+      {share && <ShareCard share={share} onClose={() => setShare(null)} />}
+      {state.customers.length === 0 && <p className="text-sm text-muted">{t("noCustomers")}</p>}
+      {state.customers.map((c) => (
+        <Card key={c.id} className="mb-2">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="font-medium">{c.name}</div>
+              <div className="text-sm text-muted">{c.mobile}</div>
+              <div className="text-sm">
+                {t("due")}: {inr(state.dues[c.id] || 0)}
+              </div>
+            </div>
+            <div className="flex flex-col items-end gap-1">
+              <Button kind="soft" onClick={() => setPayFor(c)}>
+                {t("recordPayment")}
+              </Button>
+              <Button
+                kind="ghost"
+                onClick={async () => {
+                  const r = await api<Share>(`owner/customers/${c.id}/reset-code`, { method: "POST" });
+                  setShare(r);
+                }}
+              >
+                {t("resetCode")}
+              </Button>
+            </div>
+          </div>
+        </Card>
+      ))}
+      {payFor && (
+        <div className="sheet">
+          <Card>
+            <h3 className="mb-2 font-semibold">
+              {t("recordPayment")} — {payFor.name}
+            </h3>
+            <Form
+              onSubmit={async () => {
+                await api("owner/payments", {
+                  method: "POST",
+                  body: JSON.stringify({ customerId: payFor.id, amount: Number(amount), method }),
+                });
+                setPayFor(null);
+                setAmount("");
+                await onChange();
+              }}
+            >
+              <Field label={t("amount")}>
+                <input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
+              </Field>
+              <div className="mb-3 flex gap-2">
+                <Button kind={method === "cash" ? "soft" : "ghost"} onClick={() => setMethod("cash")}>
+                  {t("cash")}
+                </Button>
+                <Button kind={method === "upi" ? "soft" : "ghost"} onClick={() => setMethod("upi")}>
+                  {t("upi")}
+                </Button>
+              </div>
+              <div className="flex gap-2">
+                <Button type="submit">{t("save")}</Button>
+                <Button kind="ghost" onClick={() => setPayFor(null)}>
+                  {t("cancel")}
+                </Button>
+              </div>
+            </Form>
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ShareCard({ share, onClose }: { share: Share; onClose: () => void }) {
+  const { t } = useT();
+  const [done, setDone] = useState(false);
+  return (
+    <Card className="mb-4 border-accent">
+      <div className="mb-1 text-sm text-muted">{t("loginReady")}</div>
+      <div className="mb-1 text-3xl font-semibold tracking-widest">{share.code}</div>
+      <div className="mb-3 break-all text-sm">{share.link}</div>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          kind="soft"
+          onClick={async () => {
+            await navigator.clipboard.writeText(share.text);
+            setDone(true);
+            setTimeout(() => setDone(false), 1500);
+          }}
+        >
+          {done ? t("copied") : t("copy")}
+        </Button>
+        <a className="btn" href={share.wa} target="_blank" rel="noreferrer">
+          {t("sendWhatsApp")}
+        </a>
+        <Button kind="ghost" onClick={onClose}>
+          {t("close")}
+        </Button>
+      </div>
+    </Card>
+  );
+}

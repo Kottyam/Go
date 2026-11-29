@@ -1,30 +1,25 @@
-# GO
+# Go Service (v3)
 
-ബേക്കറി, സ്റ്റീൽ, പെയിന്റ്, ഹോൾസെയിൽ, കിരാണ — ക്രെഡിറ്റ് ബിൽ, ഓർഡർ എൻട്രി, മാസബിൽ.
+A simple credit book and ordering app for small retail shops (milk, eggs, bakery, stationery, and similar).
 
-Go Canteen (`Canteen-chat-gpt`) ഒരു കാന്റീൻ മെനുവിന് വേണ്ടിയുള്ളതാണ്. GO അതേ എളുപ്പത്തിൽ, പക്ഷേ ഓരോ ഷോപ്പിനും സ്വന്തം ഐറ്റംസ്, കസ്റ്റമർ കടം, മാസബിൽ, പിരിവ്, സെയിൽസ്.
+- **Super admin** (`/admin`): create shops, list them, reset the owner PIN, link an owner Google email, disable a shop, change the admin password.
+- **Owner** (`/owner`): sign in with mobile or Shop ID + PIN, **or** with Google (only shops whose linked Google email matches). Manage items, customers, live orders, payments and dues. When adding a customer, a 4-digit login code and personal link are shown, with Copy and Send on WhatsApp.
+- **Customer** (`/s/<shopId>` or `/s/<shopId>/c/<customerId>`): mobile + 4-digit code, once; stays signed in. Menu, +/- to order, live order status, bill/balance, history, Pay via UPI.
+- English / Malayalam. Installable PWA. PINs and codes are hashed. Login attempts are rate-limited.
 
-ബാക്കെൻഡ്: Firebase Spark (സൗജന്യം) — Google സൈൻ-ഇൻ + Firestore. Supabase അല്ല.
+## Data
+Firestore project `go-1729-b9fc3`, database **`default`**. New data lives only in `v3_*` collections. The live `go*` collections used by goservice.online are never read or written.
 
-## ഉടമയ്ക്ക്
+All app data goes through server APIs (httpOnly session cookie). The Firebase Admin SDK talks to Firestore; clients do not. Google sign-in uses Firebase Auth on the client, then the ID token is verified on the server.
 
-- ഒന്നിലധികം ഷോപ്പുകൾ
-- ഐറ്റംസ്, വില, സ്റ്റോക്ക്
-- കസ്റ്റമർ, റൂട്ട്, ക്രെഡിറ്റ് പരിധി
-- ക്രെഡിറ്റ് / ക്യാഷ് ഓർഡർ
-- മാസബിൽ, പിരിവ്, പ്രിന്റ്
-- റൂട്ട് വിതരണം
-- സെയിൽസ്
+## Scripts
+`npm run dev` · `npm run dev:emu` (needs `firebase emulators:start --only auth,firestore`) · `npm run typecheck` · `npm test` · `npm run lint` · `npm run build`
 
-## കസ്റ്റമർക്ക്
+## Environment
+See `.env.example`. On Vercel, set `SESSION_SECRET` and `FIREBASE_SERVICE_ACCOUNT` (JSON of a service account key for `go-1729-b9fc3`) for Production and Preview. Do not commit secrets.
 
-ഷോപ്പ് കോഡും ഫോൺ നമ്പറും വെച്ച് Google അക്കൗണ്ട് ബന്ധിപ്പിച്ച് ഓർഡറും ബില്ലും കാണാം.
+## Firestore rules
+`firestore.rules.backup` is a copy of the live rules as fetched. `firestore.rules` is that text plus an additive `v3_*` deny-all block (Admin SDK bypasses rules). Rules are not deployed automatically; apply them in Firebase console → Firestore → database `default` → Rules, after comparing with the backup. The existing catch-all already denies `v3_*` to clients.
 
-## Firebase
-
-1. Firebase Console → പുതിയ പ്രോജക്റ്റ് (Spark).
-2. Authentication → Google ഓൺ.
-3. Firestore ഉണ്ടാക്കുക (`asia-south1`).
-4. `firestore.rules` Publish ചെയ്യുക.
-5. Web app config ആപ്പിലെ ക്രമീകരണത്തിൽ ഒട്ടിക്കുക.
-6. Authentication → Settings → Authorized domains-ൽ സൈറ്റ് ചേർക്കുക.
+## Firebase Auth
+Add `go-service-vercel.vercel.app` (and later `goservice.online`) to Firebase Authentication → Settings → Authorized domains, or Google sign-in for owners will fail in the browser.

@@ -1,0 +1,25 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { balanceOf, inr, linesTotal, normEmail, normMobile, normShopId, validEmail, validPin, validShopId, upiUrl } from "../lib/logic.ts";
+
+describe("logic", () => {
+  it("formats money and totals", () => {
+    assert.equal(inr(250), "₹250");
+    assert.equal(linesTotal([{ qty: 2, price: 25.5 }, { qty: 1, price: 10 }]), 61);
+  });
+  it("computes dues", () => {
+    const orders = [{ customerId: "c1", total: 100 }, { customerId: "c1", total: 50 }, { customerId: "c2", total: 10 }];
+    const pays = [{ customerId: "c1", amount: 30 }];
+    assert.equal(balanceOf("c1", orders, pays), 120);
+  });
+  it("normalizes ids and builds UPI links", () => {
+    assert.equal(normShopId(" ab-12 "), "AB12");
+    assert.equal(validShopId("AB12"), true);
+    assert.equal(normMobile("+91 98765 43210"), "9876543210");
+    assert.equal(normEmail("  Owner@Gmail.com "), "owner@gmail.com");
+    assert.equal(validEmail("owner@gmail.com"), true);
+    assert.equal(validPin("1234"), true);
+    assert.ok(upiUrl("shop@upi", "My Shop", 50).startsWith("upi://pay?pa=shop@upi"));
+    assert.ok(upiUrl("shop@upi", "My Shop", 50).includes("am=50.00"));
+  });
+});
