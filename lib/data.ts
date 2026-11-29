@@ -595,11 +595,13 @@ export async function createPlanPayment(shopId: string, input: { planId: string;
     planName: plan.name,
     amount: plan.price,
     days: plan.days,
-    utr: (input.utr || "").trim() || undefined,
-    note: (input.note || "").trim() || undefined,
     status: "pending",
     createdAt,
   };
+  const utr = (input.utr || "").trim();
+  const note = (input.note || "").trim();
+  if (utr) payload.utr = utr;
+  if (note) payload.note = note;
   const ref = await planPaymentsCol().add(payload);
   return { id: ref.id, ...payload };
 }
