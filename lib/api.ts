@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 export type ErrCode =
   | "bad_login"
   | "shop_disabled"
+  | "shop_unavailable"
   | "rate_limited"
   | "unauthorized"
   | "not_found"

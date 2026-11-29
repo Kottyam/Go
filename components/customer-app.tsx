@@ -36,10 +36,10 @@ export function CustomerApp({ shopId, customerId }: { shopId: string; customerId
   const [showPay, setShowPay] = useState(false);
 
   async function refresh() {
-    const pub = await api<{ shop: { name: string; disabled: boolean } }>(`shop/${shopId}`).catch(() => null);
+    const pub = await api<{ shop: { name: string; disabled?: boolean; unavailable?: boolean } }>(`shop/${shopId}`).catch(() => null);
     if (pub) {
       setShopName(pub.shop.name);
-      setDisabled(pub.shop.disabled);
+      setDisabled(!!(pub.shop.unavailable || pub.shop.disabled));
     }
     const me = await api<{ session: { role?: string; shopId?: string; customerId?: string } | null }>("me");
     if (me.session?.role === "customer" && me.session.shopId === shopId && (!customerId || me.session.customerId === customerId)) {
@@ -77,7 +77,7 @@ export function CustomerApp({ shopId, customerId }: { shopId: string; customerId
   if (disabled && !state) {
     return (
       <Shell title="Go Service">
-        <p>{t("shopDisabled")}</p>
+        <p>{t("shopUnavailable")}</p>
       </Shell>
     );
   }

@@ -2,11 +2,12 @@
 
 import { googleIdToken } from "@/lib/firebase-client";
 import { useT } from "@/lib/i18n";
-import { inr } from "@/lib/logic";
+import { inr, upiUrl } from "@/lib/logic";
 import { useEffect, useMemo, useState } from "react";
 import { api, Button, Card, ErrorText, Field, Form, Shell } from "./ui";
+import { UpiQr } from "./upi-qr";
 
-type Shop = { shopId: string; name: string; ownerMobile: string; ownerEmail?: string; upiId: string };
+type Shop = { shopId: string; name: string; ownerMobile: string; ownerEmail?: string; upiId: string; status?: string; expiresAt?: number | null; planName?: string | null; subscriptionKind?: string | null };
 type Item = { id: string; name: string; price: number; on: boolean };
 type Customer = { id: string; name: string; mobile: string; place?: string };
 type Order = {
@@ -30,9 +31,21 @@ type Payment = {
   utr?: string;
   createdAt: number;
 };
-type State = { shop: Shop | null; shops: Shop[]; needsShop?: boolean; items: Item[]; customers: Customer[]; orders: Order[]; payments: Payment[]; dues: Record<string, number> };
+type State = { shop: Shop | null; shops: Shop[]; needsShop?: boolean; limited?: boolean; billing?: Billing; items: Item[]; customers: Customer[]; orders: Order[]; payments: Payment[]; dues: Record<string, number> };
 type Share = { code: string; link: string; wa: string; text: string; customer: Customer };
-type Tab = "orders" | "items" | "customers" | "settings";
+type Plan = { id: string; name: string; price: number; days: number };
+type PlanPayment = { id: string; planName: string; amount: number; days: number; utr?: string; status: "pending" | "verified" | "rejected"; createdAt: number };
+type Billing = {
+  status: string;
+  expiresAt: number | null;
+  kind: string | null;
+  planName: string | null;
+  adminUpi: string;
+  plans: Plan[];
+  planPayments: PlanPayment[];
+};
+type Tab = "orders" | "items" | "customers" | "settings" | "plan";
+
 
 export function OwnerApp() {
   const { t } = useT();
@@ -144,6 +157,25 @@ export function OwnerApp() {
     );
   }
 
+  if (state.limited && state.billing) {
+    return (
+      <Shell title={state.shop.name} sub={state.shop.shopId}>
+        <div className="mb-4 flex justify-end">
+          <Button
+            kind="ghost"
+            onClick={async () => {
+              await api("owner/logout", { method: "POST" });
+              setState(null);
+            }}
+          >
+            {t("signOut")}
+          </Button>
+        </div>
+        <RenewPlan billing={state.billing} onChange={refresh} locked />
+      </Shell>
+    );
+  }
+
   return (
     <Shell title={state.shop.name} sub={state.shop.shopId}>
       <div className="mb-4 flex flex-wrap items-center gap-2 text-sm">
@@ -174,10 +206,11 @@ export function OwnerApp() {
           {t("signOut")}
         </Button>
       </div>
+      {state.billing && <PlanBanner billing={state.billing} onRenew={() => setTab("plan")} />}
       <nav className="tabbar">
-        {(["orders", "customers", "items", "settings"] as const).map((k) => (
+        {(["orders", "customers", "items", "settings", "plan"] as const).map((k) => (
           <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)} type="button">
-            {t(k)}
+            {k === "plan" ? t("renewPlan") : t(k)}
           </button>
         ))}
       </nav>
@@ -185,6 +218,7 @@ export function OwnerApp() {
       {tab === "items" && <Items state={state} onChange={refresh} />}
       {tab === "customers" && <Customers state={state} onChange={refresh} />}
       {tab === "settings" && <Settings state={state} onChange={refresh} />}
+      {tab === "plan" && state.billing && <RenewPlan billing={state.billing} onChange={refresh} />}
     </Shell>
   );
 }
@@ -617,5 +651,126 @@ function ShareCard({ share, onClose }: { share: Share; onClose: () => void }) {
         </Button>
       </div>
     </Card>
+  );
+}
+
+function statusText(status: string, t: (k: "trial" | "planActive" | "expired" | "blocked") => string): string {
+  if (status === "trial") return t("trial");
+  if (status === "expired") return t("expired");
+  if (status === "blocked") return t("blocked");
+  return t("planActive");
+}
+
+function PlanBanner({ billing, onRenew }: { billing: Billing; onRenew: () => void }) {
+  const { t, lang } = useT();
+  const exp = billing.expiresAt ? new Date(billing.expiresAt).toLocaleDateString(lang === "ml" ? "ml-IN" : "en-IN") : t("noExpiry");
+  return (
+    <Card className="mb-4 flex items-center justify-between gap-2">
+      <div>
+        <div className="text-sm text-muted">{t("planStatus")}</div>
+        <div className="font-medium">
+          {statusText(billing.status, t)}
+          {billing.planName ? ` · ${billing.planName}` : ""}
+          {billing.expiresAt ? ` · ${t("expiresOn")} ${exp}` : ""}
+        </div>
+      </div>
+      <Button kind="soft" onClick={onRenew}>
+        {t("renewPlan")}
+      </Button>
+    </Card>
+  );
+}
+
+function RenewPlan({ billing, onChange, locked }: { billing: Billing; onChange: () => Promise<void>; locked?: boolean }) {
+  const { t, lang } = useT();
+  const [planId, setPlanId] = useState(billing.plans[0]?.id || "");
+  const [utr, setUtr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const plan = billing.plans.find((p) => p.id === planId) || billing.plans[0];
+  const payLink = billing.adminUpi && plan && plan.price > 0 ? upiUrl(billing.adminUpi, "Go Service", plan.price) : "";
+  const exp = billing.expiresAt ? new Date(billing.expiresAt).toLocaleDateString(lang === "ml" ? "ml-IN" : "en-IN") : t("noExpiry");
+  const pending = billing.planPayments.filter((p) => p.status === "pending");
+  return (
+    <div>
+      <Card className="mb-4">
+        <h2 className="mb-1 font-semibold">{t("planStatus")}</h2>
+        <p>
+          {statusText(billing.status, t)}
+          {billing.planName ? ` · ${billing.planName}` : ""}
+          {billing.expiresAt ? ` · ${t("expiresOn")} ${exp}` : ` · ${t("noExpiry")}`}
+        </p>
+        {locked && <p className="mt-2 text-sm text-muted">{t("renewPlan")}</p>}
+      </Card>
+      {pending.length > 0 && (
+        <Card className="mb-4">
+          {pending.map((p) => (
+            <div key={p.id} className="mb-1 text-sm">
+              {p.planName} · {inr(p.amount)} · {t("pending")}
+              {p.utr ? ` · ${p.utr}` : ""}
+            </div>
+          ))}
+        </Card>
+      )}
+      <Card>
+        <h2 className="mb-3 font-semibold">{t("renewPlan")}</h2>
+        {billing.plans.length === 0 && <p className="mb-3 text-sm text-muted">{t("plans")}</p>}
+        <div className="mb-3 space-y-2">
+          {billing.plans.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              className={`chip ${planId === p.id ? "on" : ""}`}
+              onClick={() => setPlanId(p.id)}
+            >
+              {p.name} · {inr(p.price)} · {p.days} {t("days")}
+            </button>
+          ))}
+        </div>
+        {billing.adminUpi ? (
+          <>
+            <div className="mb-2 flex items-center justify-center gap-2 text-sm">
+              <span>
+                {t("adminUpi")}: <span className="font-medium">{billing.adminUpi}</span>
+              </span>
+              <Button
+                kind="ghost"
+                onClick={async () => {
+                  await navigator.clipboard.writeText(billing.adminUpi);
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1500);
+                }}
+              >
+                {copied ? t("copied") : t("copy")}
+              </Button>
+            </div>
+            {payLink && <UpiQr url={payLink} />}
+          </>
+        ) : (
+          <p className="mb-3 text-sm text-muted">{t("upiNotSet")}</p>
+        )}
+        {plan && (
+          <Form
+            onSubmit={async () => {
+              setBusy(true);
+              try {
+                await api("owner/plan-payments", { method: "POST", body: JSON.stringify({ planId: plan.id, utr }) });
+                setUtr("");
+                await onChange();
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <Field label={t("utr")} hint={t("optional")}>
+              <input value={utr} onChange={(e) => setUtr(e.target.value)} />
+            </Field>
+            <Button type="submit" disabled={busy || !plan}>
+              {t("paid")}
+            </Button>
+          </Form>
+        )}
+      </Card>
+    </div>
   );
 }

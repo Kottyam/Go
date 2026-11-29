@@ -103,3 +103,36 @@ export function normEmail(raw: string) {
 export function validEmail(e: string) {
   return e === "" || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 }
+
+export const DEFAULT_TRIAL_DAYS = 14;
+
+export function dayMs(days: number) {
+  return days * 24 * 60 * 60 * 1000;
+}
+
+export function extendExpiry(current: number | null | undefined, days: number, now = Date.now()) {
+  const n = Math.round(Number(days));
+  const base = current && current > now ? current : now;
+  return base + dayMs(n);
+}
+
+export type ShopAccess = "active" | "trial" | "expired" | "blocked" | "deleted";
+
+export function shopExpiryStatus(
+  shop: { deleted?: boolean; disabled?: boolean; expiresAt?: number | null; subscriptionKind?: string } | null | undefined,
+  now = Date.now(),
+): ShopAccess {
+  if (!shop || shop.deleted) return "deleted";
+  if (shop.disabled) return "blocked";
+  if (shop.expiresAt != null && shop.expiresAt <= now) return "expired";
+  if (shop.subscriptionKind === "trial") return "trial";
+  return "active";
+}
+
+export function shopUnavailable(
+  shop: { deleted?: boolean; disabled?: boolean; expiresAt?: number | null; subscriptionKind?: string } | null | undefined,
+  now = Date.now(),
+) {
+  const s = shopExpiryStatus(shop, now);
+  return s === "deleted" || s === "blocked" || s === "expired";
+}

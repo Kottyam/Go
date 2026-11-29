@@ -17,6 +17,11 @@ import {
   normPlace,
   goShopId,
   goShopSeq,
+  dayMs,
+  extendExpiry,
+  shopExpiryStatus,
+  shopUnavailable,
+  DEFAULT_TRIAL_DAYS,
 } from "./logic";
 import { hashSecret } from "./auth";
 
@@ -30,7 +35,28 @@ export type Shop = {
   disabled: boolean;
   deleted: boolean;
   createdAt: number;
+  expiresAt?: number;
+  subscriptionKind?: "trial" | "plan";
+  planId?: string;
+  planName?: string;
 };
+
+export type Plan = { id: string; name: string; price: number; days: number; deleted?: boolean; createdAt: number };
+export type PlanPayment = {
+  id: string;
+  shopId: string;
+  shopName: string;
+  planId: string;
+  planName: string;
+  amount: number;
+  days: number;
+  utr?: string;
+  note?: string;
+  status: "pending" | "verified" | "rejected";
+  createdAt: number;
+  resolvedAt?: number;
+};
+export type AdminSettings = { upiId: string; trialDays: number };
 
 export type Item = { id: string; name: string; price: number; on: boolean; deleted?: boolean; createdAt: number };
 export type Customer = { id: string; name: string; mobile: string; codeHash: string; place?: string; deleted?: boolean; createdAt: number };
@@ -90,6 +116,10 @@ function asShop(id: string, d: FirebaseFirestore.DocumentData): Shop {
     disabled: !!d.disabled,
     deleted: !!d.deleted,
     createdAt: d.createdAt,
+    expiresAt: typeof d.expiresAt === "number" ? d.expiresAt : undefined,
+    subscriptionKind: d.subscriptionKind === "plan" || d.subscriptionKind === "trial" ? d.subscriptionKind : undefined,
+    planId: d.planId || undefined,
+    planName: d.planName || undefined,
   };
 }
 
@@ -151,6 +181,8 @@ export async function createShop(input: {
   if (!validEmail(ownerEmail)) throw new DataError("invalid", "email");
   const ownerPinHash = await hashSecret(input.ownerPin);
   const createdAt = Date.now();
+  const trialDays = (await getAdminSettings()).trialDays;
+  const expiresAt = createdAt + dayMs(trialDays);
   const seed = await maxGoSeq();
   let shopId = "";
   await db().runTransaction(async (tx) => {
@@ -170,11 +202,11 @@ export async function createShop(input: {
       }
     }
     if (!shopId) throw new DataError("conflict", "shopId");
-    tx.set(shopRef(shopId), { name, ownerMobile, ownerPinHash, ownerEmail, upiId, disabled: false, deleted: false, createdAt });
+    tx.set(shopRef(shopId), { name, ownerMobile, ownerPinHash, ownerEmail, upiId, disabled: false, deleted: false, createdAt, expiresAt, subscriptionKind: "trial" });
     tx.set(mref, { shopId });
     tx.set(cref, { last: n, updatedAt: createdAt }, { merge: true });
   });
-  return { shopId, name, ownerMobile, ownerPinHash, ownerEmail, upiId, disabled: false, deleted: false, createdAt };
+  return { shopId, name, ownerMobile, ownerPinHash, ownerEmail, upiId, disabled: false, deleted: false, createdAt, expiresAt, subscriptionKind: "trial" };
 }
 
 export async function resetOwnerPin(shopId: string, pin: string) {
@@ -468,7 +500,162 @@ export async function deleteShop(shopId: string) {
 }
 
 export function shopClosed(shop: Shop | null | undefined) {
-  return !shop || shop.disabled || shop.deleted;
+  return shopUnavailable(shop);
+}
+
+export function shopDeleted(shop: Shop | null | undefined) {
+  return !shop || !!shop.deleted;
+}
+
+export { shopExpiryStatus, shopUnavailable };
+
+function adminConfig() {
+  return db().collection("v3_admin").doc("config");
+}
+function plansCol() {
+  return db().collection("v3_plans");
+}
+function planPaymentsCol() {
+  return db().collection("v3_planPayments");
+}
+
+export async function getAdminSettings(): Promise<AdminSettings> {
+  const snap = await adminConfig().get();
+  const d = snap.data() || {};
+  const trialDays = Math.round(Number(d.trialDays));
+  return {
+    upiId: String(d.upiId || ""),
+    trialDays: trialDays > 0 ? trialDays : DEFAULT_TRIAL_DAYS,
+  };
+}
+
+export async function saveAdminSettings(input: { upiId?: string; trialDays?: number }) {
+  const upd: Record<string, unknown> = { updatedAt: Date.now() };
+  if (input.upiId != null) {
+    const upiId = input.upiId.trim();
+    if (upiId && !validUpi(upiId)) throw new DataError("invalid", "upi");
+    upd.upiId = upiId;
+  }
+  if (input.trialDays != null) {
+    const trialDays = Math.round(Number(input.trialDays));
+    if (!Number.isFinite(trialDays) || trialDays < 1 || trialDays > 3650) throw new DataError("invalid");
+    upd.trialDays = trialDays;
+  }
+  await adminConfig().set(upd, { merge: true });
+  return getAdminSettings();
+}
+
+export async function listPlans(): Promise<Plan[]> {
+  const snap = await plansCol().orderBy("createdAt", "asc").get();
+  return snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<Plan, "id">) }))
+    .filter((p) => !p.deleted);
+}
+
+export async function createPlan(input: { name: string; price: number; days: number }): Promise<Plan> {
+  const name = input.name.trim();
+  const price = Number(input.price);
+  const days = Math.round(Number(input.days));
+  if (!name) throw new DataError("invalid", "plan");
+  if (!Number.isFinite(price) || price < 0) throw new DataError("invalid", "price");
+  if (!Number.isFinite(days) || days < 1 || days > 3650) throw new DataError("invalid", "days");
+  const createdAt = Date.now();
+  const ref = await plansCol().add({ name, price, days, deleted: false, createdAt });
+  return { id: ref.id, name, price, days, deleted: false, createdAt };
+}
+
+export async function deletePlan(id: string) {
+  const ref = plansCol().doc(id);
+  if (!(await ref.get()).exists) throw new DataError("not_found");
+  await ref.update({ deleted: true, deletedAt: Date.now() });
+}
+
+export async function getPlan(id: string): Promise<Plan | null> {
+  const snap = await plansCol().doc(id).get();
+  if (!snap.exists || snap.data()?.deleted) return null;
+  return { id: snap.id, ...(snap.data() as Omit<Plan, "id">) };
+}
+
+export async function listPlanPayments(shopId?: string): Promise<PlanPayment[]> {
+  const snap = await planPaymentsCol().orderBy("createdAt", "desc").get();
+  const rows = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PlanPayment, "id">) }));
+  return shopId ? rows.filter((p) => p.shopId === shopId) : rows;
+}
+
+export async function createPlanPayment(shopId: string, input: { planId: string; utr?: string; note?: string }): Promise<PlanPayment> {
+  const shop = await getShop(shopId);
+  if (!shop || shop.deleted) throw new DataError("not_found");
+  const plan = await getPlan(input.planId);
+  if (!plan) throw new DataError("not_found");
+  const createdAt = Date.now();
+  const payload: Omit<PlanPayment, "id"> = {
+    shopId: shop.shopId,
+    shopName: shop.name,
+    planId: plan.id,
+    planName: plan.name,
+    amount: plan.price,
+    days: plan.days,
+    utr: (input.utr || "").trim() || undefined,
+    note: (input.note || "").trim() || undefined,
+    status: "pending",
+    createdAt,
+  };
+  const ref = await planPaymentsCol().add(payload);
+  return { id: ref.id, ...payload };
+}
+
+export async function setPlanPaymentStatus(id: string, status: "verified" | "rejected") {
+  const pref = planPaymentsCol().doc(id);
+  await db().runTransaction(async (tx) => {
+    const paySnap = await tx.get(pref);
+    if (!paySnap.exists) throw new DataError("not_found");
+    const pay = paySnap.data() as Omit<PlanPayment, "id">;
+    if (pay.status !== "pending") throw new DataError("conflict");
+    const sref = pay.shopId ? shopRef(pay.shopId) : null;
+    const shopSnap = sref ? await tx.get(sref) : null;
+    const now = Date.now();
+    tx.update(pref, { status, resolvedAt: now });
+    if (status === "verified" && sref && shopSnap?.exists) {
+      const cur = shopSnap.data()!;
+      const expiresAt = extendExpiry(typeof cur.expiresAt === "number" ? cur.expiresAt : undefined, pay.days, now);
+      tx.update(sref, {
+        disabled: false,
+        expiresAt,
+        subscriptionKind: "plan",
+        planId: pay.planId,
+        planName: pay.planName,
+      });
+    }
+  });
+}
+
+export async function blockShop(shopId: string) {
+  const ref = shopRef(normShopId(shopId));
+  const snap = await ref.get();
+  if (!snap.exists || snap.data()?.deleted) throw new DataError("not_found");
+  await ref.update({ disabled: true });
+}
+
+export async function activateShop(shopId: string) {
+  const ref = shopRef(normShopId(shopId));
+  const snap = await ref.get();
+  if (!snap.exists || snap.data()?.deleted) throw new DataError("not_found");
+  const cur = snap.data()!;
+  const now = Date.now();
+  const upd: Record<string, unknown> = { disabled: false };
+  if (typeof cur.expiresAt === "number" && cur.expiresAt <= now) {
+    const trialDays = (await getAdminSettings()).trialDays;
+    upd.expiresAt = extendExpiry(undefined, trialDays, now);
+    if (!cur.subscriptionKind) upd.subscriptionKind = "trial";
+  }
+  await ref.update(upd);
+}
+
+export async function expireShopNow(shopId: string) {
+  const ref = shopRef(normShopId(shopId));
+  const snap = await ref.get();
+  if (!snap.exists || snap.data()?.deleted) throw new DataError("not_found");
+  await ref.update({ expiresAt: Date.now() - 1000 });
 }
 
 export async function deleteItem(shopId: string, id: string) {

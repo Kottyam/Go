@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { balanceOf, goShopId, goShopSeq, inr, linesTotal, normEmail, normMobile, normShopId, validEmail, validPin, validShopId, upiUrl } from "../lib/logic.ts";
+import { balanceOf, extendExpiry, goShopId, goShopSeq, inr, linesTotal, normEmail, normMobile, normShopId, shopExpiryStatus, shopUnavailable, validEmail, validPin, validShopId, upiUrl } from "../lib/logic.ts";
 
 describe("logic", () => {
   it("formats money and totals", () => {
@@ -33,5 +33,18 @@ describe("logic", () => {
     assert.equal(validPin("1234"), true);
     assert.ok(upiUrl("shop@upi", "My Shop", 50).startsWith("upi://pay?pa=shop@upi"));
     assert.ok(upiUrl("shop@upi", "My Shop", 50).includes("am=50.00"));
+  });
+  it("extends plan expiry and derives shop access", () => {
+    const now = 1_700_000_000_000;
+    assert.equal(extendExpiry(undefined, 14, now), now + 14 * 86400000);
+    assert.equal(extendExpiry(now + 3 * 86400000, 30, now), now + 33 * 86400000);
+    assert.equal(extendExpiry(now - 1000, 30, now), now + 30 * 86400000);
+    assert.equal(shopExpiryStatus({ subscriptionKind: "trial", expiresAt: now + 1000 }, now), "trial");
+    assert.equal(shopExpiryStatus({ subscriptionKind: "plan", expiresAt: now - 1 }, now), "expired");
+    assert.equal(shopExpiryStatus({ disabled: true, expiresAt: now + 1000 }, now), "blocked");
+    assert.equal(shopExpiryStatus({ deleted: true }, now), "deleted");
+    assert.equal(shopExpiryStatus({}, now), "active");
+    assert.equal(shopUnavailable({ expiresAt: now - 1 }, now), true);
+    assert.equal(shopUnavailable({ expiresAt: now + 1000 }, now), false);
   });
 });

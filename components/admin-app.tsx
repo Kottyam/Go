@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useT } from "@/lib/i18n";
+import { inr } from "@/lib/logic";
 import { api, Button, Card, ErrorText, Field, Form, Shell } from "./ui";
 
 type Shop = {
@@ -12,7 +13,25 @@ type Shop = {
   upiId: string;
   disabled: boolean;
   deleted?: boolean;
+  expiresAt?: number | null;
+  subscriptionKind?: string | null;
+  planName?: string | null;
+  status?: string;
+  unavailable?: boolean;
 };
+type Plan = { id: string; name: string; price: number; days: number };
+type PlanPayment = {
+  id: string;
+  shopId: string;
+  shopName: string;
+  planName: string;
+  amount: number;
+  days: number;
+  utr?: string;
+  status: "pending" | "verified" | "rejected";
+  createdAt: number;
+};
+type AdminSettings = { upiId: string; trialDays: number };
 
 type Session = { role: string } | null;
 
@@ -27,13 +46,25 @@ export function AdminApp() {
   const [form, setForm] = useState({ name: "", ownerMobile: "", ownerPin: "", ownerEmail: "" });
   const [created, setCreated] = useState<Shop | null>(null);
   const [pw, setPw] = useState({ open: false, current: "", next: "" });
+  const [settings, setSettings] = useState<AdminSettings>({ upiId: "", trialDays: 14 });
+  const [plans, setPlans] = useState<Plan[]>([]);
+  const [planPays, setPlanPays] = useState<PlanPayment[]>([]);
+  const [planForm, setPlanForm] = useState({ name: "", price: "", days: "" });
 
   async function refresh() {
     const me = await api<{ session: Session }>("me");
     setSession(me.session?.role === "admin" ? me.session : null);
     if (me.session?.role === "admin") {
-      const s = await api<{ shops: Shop[] }>("admin/shops");
+      const [s, st, pl, pp] = await Promise.all([
+        api<{ shops: Shop[] }>("admin/shops"),
+        api<{ settings: AdminSettings }>("admin/settings"),
+        api<{ plans: Plan[] }>("admin/plans"),
+        api<{ payments: PlanPayment[] }>("admin/plan-payments"),
+      ]);
       setShops(s.shops);
+      setSettings(st.settings);
+      setPlans(pl.plans);
+      setPlanPays(pp.payments);
     }
   }
 
@@ -133,6 +164,91 @@ export function AdminApp() {
         </Card>
       )}
       <ErrorText error={error} />
+      <Card className="mb-5">
+        <h2 className="mb-3 font-semibold">{t("settings")}</h2>
+        <Form
+          onSubmit={async () => {
+            const r = await api<{ settings: AdminSettings }>("admin/settings", { method: "POST", body: JSON.stringify(settings) });
+            setSettings(r.settings);
+          }}
+        >
+          <Field label={t("adminUpi")}>
+            <input value={settings.upiId} onChange={(e) => setSettings({ ...settings, upiId: e.target.value })} placeholder="admin@upi" />
+          </Field>
+          <Field label={t("trialDays")}>
+            <input inputMode="numeric" value={String(settings.trialDays)} onChange={(e) => setSettings({ ...settings, trialDays: Number(e.target.value) || 0 })} />
+          </Field>
+          <Button type="submit">{t("saveSettings")}</Button>
+        </Form>
+      </Card>
+      <Card className="mb-5">
+        <h2 className="mb-3 font-semibold">{t("plans")}</h2>
+        <Form
+          onSubmit={async () => {
+            await api("admin/plans", { method: "POST", body: JSON.stringify({ name: planForm.name, price: Number(planForm.price), days: Number(planForm.days) }) });
+            setPlanForm({ name: "", price: "", days: "" });
+            await refresh();
+          }}
+        >
+          <Field label={t("planName")}>
+            <input value={planForm.name} onChange={(e) => setPlanForm({ ...planForm, name: e.target.value })} />
+          </Field>
+          <Field label={t("price")}>
+            <input inputMode="decimal" value={planForm.price} onChange={(e) => setPlanForm({ ...planForm, price: e.target.value })} />
+          </Field>
+          <Field label={t("days")}>
+            <input inputMode="numeric" value={planForm.days} onChange={(e) => setPlanForm({ ...planForm, days: e.target.value })} />
+          </Field>
+          <Button type="submit">{t("addPlan")}</Button>
+        </Form>
+        {plans.map((pl) => (
+          <div key={pl.id} className="mt-3 flex items-center justify-between gap-2 text-sm">
+            <div>
+              <span className="font-medium">{pl.name}</span> · {inr(pl.price)} · {pl.days} {t("days")}
+            </div>
+            <Button
+              kind="ghost"
+              onClick={async () => {
+                if (!confirm(t("delete") + "?")) return;
+                await api(`admin/plans/${pl.id}/delete`, { method: "POST" });
+                await refresh();
+              }}
+            >
+              {t("delete")}
+            </Button>
+          </div>
+        ))}
+      </Card>
+      {planPays.some((p) => p.status === "pending") && (
+        <div className="mb-5">
+          <h2 className="mb-2 font-semibold">{t("pendingPlanPayments")}</h2>
+          {planPays
+            .filter((p) => p.status === "pending")
+            .map((p) => (
+              <Card key={p.id} className="mb-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-medium">
+                      {p.shopName} ({p.shopId}) · {p.planName} · {inr(p.amount)}
+                    </div>
+                    <div className="text-sm text-muted">
+                      {p.days} {t("days")}
+                      {p.utr ? ` · ${p.utr}` : ""}
+                    </div>
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <Button kind="soft" onClick={() => api(`admin/plan-payments/${p.id}/verify`, { method: "POST" }).then(refresh)}>
+                      {t("verify")}
+                    </Button>
+                    <Button kind="ghost" onClick={() => api(`admin/plan-payments/${p.id}/reject`, { method: "POST" }).then(refresh)}>
+                      {t("reject")}
+                    </Button>
+                  </div>
+                </div>
+              </Card>
+            ))}
+        </div>
+      )}
       {created && (
         <Card className="mb-4 border-accent">
           <div className="mb-1 text-sm text-muted">{t("shopCreated")}</div>
@@ -191,7 +307,18 @@ function ShopRow({ shop, onChange }: { shop: Shop; onChange: () => Promise<void>
             {shop.ownerMobile}
             {shop.upiId ? ` · ${shop.upiId}` : ""}
             {shop.ownerEmail ? ` · ${shop.ownerEmail}` : ""}
-            {shop.deleted ? ` · ${t("delete")}` : shop.disabled ? ` · ${t("disabled")}` : ""}
+            {shop.deleted
+              ? ` · ${t("delete")}`
+              : shop.status === "blocked"
+                ? ` · ${t("blocked")}`
+                : shop.status === "expired"
+                  ? ` · ${t("expired")}`
+                  : shop.status === "trial"
+                    ? ` · ${t("trial")}`
+                    : shop.disabled
+                      ? ` · ${t("disabled")}`
+                      : ` · ${t("planActive")}`}
+            {shop.expiresAt ? ` · ${t("expiresOn")} ${new Date(shop.expiresAt).toLocaleDateString()}` : ""}
           </div>
         </div>
         <Button kind="ghost" onClick={() => setOpen((o) => !o)}>
@@ -244,11 +371,12 @@ function ShopRow({ shop, onChange }: { shop: Shop; onChange: () => Promise<void>
               <Button
                 kind="soft"
                 onClick={async () => {
-                  await api(`admin/shops/${shop.shopId}/disable`, { method: "POST", body: JSON.stringify({ disabled: !shop.disabled }) });
+                  const action = shop.disabled || shop.status === "expired" ? "activate" : "block";
+                  await api(`admin/shops/${shop.shopId}/${action}`, { method: "POST" });
                   await onChange();
                 }}
               >
-                {shop.disabled ? t("enable") : t("disable")}
+                {shop.disabled || shop.status === "expired" ? t("activate") : t("block")}
               </Button>
               <Button
                 kind="danger"
